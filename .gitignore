@@ -1,0 +1,6 @@
+# WebStorm / JetBrains
+.idea/
+*.iml
+
+# Dependencies
+node_modules/

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Demo</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; }
+    button, input { font: inherit; padding: 6px 10px; }
+    pre { background: #f4f4f5; padding: 12px; border-radius: 8px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1 id="title">Demo</h1>
+  <p>Log in, then call the protected API. The session cookie lasts 5 minutes and renews only with this browser's key.</p>
+  <form id="login"><input name="username" placeholder="username" aria-label="Username" required> <button>Log in</button></form>
+  <p><button id="me">Call /api/me</button> <button id="logout">Log out</button></p>
+  <pre id="out">Not logged in.</pre>
+  <script type="module">
+    import { SessionClient } from '/session-client.js';
+    import { PACKAGE_NAME } from '/package-name.js';
+    document.title = document.getElementById('title').textContent = `${PACKAGE_NAME} demo`;
+    const out = (x) => (document.getElementById('out').textContent = JSON.stringify(x, null, 2));
+    document.getElementById('login').onsubmit = async (e) => {
+      e.preventDefault();
+      const username = new FormData(e.target).get('username');
+      const r = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
+      if (!r.ok) return out(await r.json());
+      out({ status: 'logged in, binding device...' });
+      try { out({ status: 'bound', ...(await SessionClient.afterLogin()) }); } catch (err) { out({ error: err.message }); }
+    };
+    document.getElementById('me').onclick = async () => out(await (await SessionClient.fetch('/api/me')).json());
+    document.getElementById('logout').onclick = async () => { await SessionClient.logout(); out({ status: 'logged out' }); };
+  </script>
+</body>
+</html>

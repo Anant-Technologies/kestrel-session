@@ -1,0 +1,19 @@
+{
+  "name": "kestrel-session",
+  "version": "0.1.0",
+  "description": "Prototype: device-bound sessions (Chrome DBSC + WebCrypto fallback) with stolen-cookie detection for Express apps",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node examples/demo-server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
