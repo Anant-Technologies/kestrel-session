@@ -15,16 +15,16 @@ dashboard is not protected, so don't deploy it as it is.
 
 You need Node 20 or newer, Google Chrome and `curl`.
 
-1. To avoid waiting 5 minutes, change `cookieTtlSec: 300` to `cookieTtlSec: 60`
-   in `demo-server.js`.
-2. From the project root, install and start:
+From the project root, install and start. `COOKIE_TTL_SEC=60` makes the cookie
+last 60 seconds instead of the default 5 minutes, so you don't have to wait as
+long:
 
 ```bash
 npm ci
 ```
 
 ```bash
-npm start
+COOKIE_TTL_SEC=60 npm start
 ```
 
 ## 1. Log in
@@ -118,7 +118,7 @@ npm run cert
 ```
 
 ```bash
-npm run start:https
+COOKIE_TTL_SEC=60 npm run start:https
 ```
 
 Open <https://localhost:3443> and log in. In the `curl` steps above, use that
@@ -138,8 +138,6 @@ if your Chrome version has it. Software keys give up DBSC's hardware protection.
 - The server terminal shows a line with `rotated_token_reuse revoke`.
 - <http://localhost:3000/admin/kestrel-session> lists the revoked session and the
   event.
-
-Afterwards, set `cookieTtlSec` back to `300`.
 
 ## If something differs
 

@@ -14,6 +14,7 @@
 import express from 'express';
 import { MemoryStore, newId } from './store.js';
 import { verifyProof, jwkThumbprint } from './jwt.js';
+import { DEFAULTS, REQUEST_BODY_LIMIT, CHALLENGE_BYTES } from './defaults.js';
 import { PACKAGE_NAME } from '../public/package-name.js';
 
 const DBSC_TYP = 'dbsc+jwt';
@@ -32,11 +33,13 @@ export function createSessionManager(opts = {}) {
   const cfg = {
     store: opts.store ?? new MemoryStore(),
     cookieName: opts.cookieName ?? `__Host-${PACKAGE_NAME}`,
-    cookieTtlSec: opts.cookieTtlSec ?? 300,          // 5-minute cookies
-    challengeTtlSec: opts.challengeTtlSec ?? 60,
-    bindGraceSec: opts.bindGraceSec ?? 60,            // time allowed to bind after login
-    sessionMaxAgeSec: opts.sessionMaxAgeSec ?? 30 * 86400,
-    rotationGraceSec: opts.rotationGraceSec ?? 10,    // in-flight requests after a refresh
+    cookieTtlSec: opts.cookieTtlSec ?? DEFAULTS.cookieTtlSec,
+    challengeTtlSec: opts.challengeTtlSec ?? DEFAULTS.challengeTtlSec,
+    bindGraceSec: opts.bindGraceSec ?? DEFAULTS.bindGraceSec,
+    sessionMaxAgeSec: opts.sessionMaxAgeSec ?? DEFAULTS.sessionMaxAgeSec,
+    rotationGraceSec: opts.rotationGraceSec ?? DEFAULTS.rotationGraceSec,
+    expiredTokenRetentionSec: opts.expiredTokenRetentionSec ?? DEFAULTS.expiredTokenRetentionSec,
+    maxRecentEvents: opts.maxRecentEvents ?? DEFAULTS.maxRecentEvents,
     mode: opts.mode ?? 'enforce',                     // 'enforce' | 'monitor'
     keyMismatchAction: opts.keyMismatchAction ?? 'revoke',
     basePath: opts.basePath ?? `/${PACKAGE_NAME}`,
@@ -70,7 +73,7 @@ export function createSessionManager(opts = {}) {
   }
 
   function newChallenge(session) {
-    const c = newId(24);
+    const c = newId(CHALLENGE_BYTES);
     store.putChallenge(c, { sessionId: session.id, exp: cfg.now() + cfg.challengeTtlSec * 1000 });
     return c;
   }
@@ -191,7 +194,7 @@ export function createSessionManager(opts = {}) {
   // ---------- routes ----------
 
   const router = express.Router();
-  router.use(express.json({ limit: '16kb' }));
+  router.use(express.json({ limit: REQUEST_BODY_LIMIT }));
 
   // DBSC registration: Chrome POSTs a signed JWT carrying its new public key.
   router.post('/dbsc/start', (req, res) => {
@@ -305,9 +308,14 @@ export function createSessionManager(opts = {}) {
       bound: { dbsc: live.filter((s) => s.method === 'dbsc').length, webcrypto: live.filter((s) => s.method === 'webcrypto').length },
       unbound: live.filter((s) => !s.jwk).length,
       revoked: all.length - live.length,
-      events: events.slice(-50),
+      events: events.slice(Math.max(0, events.length - cfg.maxRecentEvents)),
     };
   }
 
-  return { router, requireSession, startSession, revoke, stats, config: cfg, store };
+  /** Drop expired challenges and tokens. Call periodically in a long-running process. */
+  function sweep() {
+    store.sweep?.(cfg.now(), cfg.expiredTokenRetentionSec * 1000);
+  }
+
+  return { router, requireSession, startSession, revoke, stats, sweep, config: cfg, store };
 }

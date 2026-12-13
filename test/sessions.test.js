@@ -264,3 +264,33 @@ test('package.json and the shared name constant match', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, PACKAGE_NAME);
 });
+
+test('sweep() keeps expired tokens for the configured time', () => {
+  let time = 0;
+  const m = createSessionManager({ now: () => time, expiredTokenRetentionSec: 10 });
+  m.store.putToken('t', { sessionId: 's', exp: 0 });
+  time = 9_000;
+  m.sweep();
+  assert.ok(m.store.getToken('t'), 'kept inside the retention time');
+  time = 10_000;
+  m.sweep();
+  assert.equal(m.store.getToken('t'), null);
+});
+
+test('stats() returns at most maxRecentEvents events', () => {
+  for (const max of [0, 2]) {
+    const m = createSessionManager({ maxRecentEvents: max, bindGraceSec: 0, now: () => clock });
+    const headers = {};
+    const res = { append: (k, v) => { headers[k] = v; }, set() {} };
+    const cookies = [1, 2, 3].map(() => {
+      m.startSession({ ip: '203.0.113.1' }, res, 'u');
+      return headers['Set-Cookie'].split(';')[0];
+    });
+    advance(1); // past the zero-second binding grace, so each request raises an event
+    for (const cookie of cookies) {
+      const reply = { status() { return this; }, json() {} };
+      m.requireSession({ headers: { cookie }, ip: '203.0.113.1' }, reply, () => {});
+    }
+    assert.equal(m.stats().events.length, max);
+  }
+});

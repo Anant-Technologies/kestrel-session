@@ -16,7 +16,8 @@ const app = express();
 app.set('trust proxy', 'loopback');
 
 const manager = createSessionManager({
-  cookieTtlSec: 60,
+  // Shorten for a quicker demo: COOKIE_TTL_SEC=60 npm start. Unset uses the library default.
+  cookieTtlSec: process.env.COOKIE_TTL_SEC ? Number(process.env.COOKIE_TTL_SEC) : undefined,
   onRisk: (ev) => console.log(`[${PACKAGE_NAME} risk]`, ev.type, ev.action, ev.sessionId?.slice(0, 8)),
 });
 

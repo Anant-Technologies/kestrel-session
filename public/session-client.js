@@ -2,7 +2,7 @@
 // Usage:
 //   import { SessionClient } from '/session-client.js';
 //   await SessionClient.afterLogin();             // binds this browser (skips if Chrome DBSC already did)
-//   const res = await SessionClient.fetch('/api/me'); // refreshes the 5-minute cookie when needed
+//   const res = await SessionClient.fetch('/api/me'); // refreshes the short-lived cookie when needed
 //
 // Security note: the private key is non-extractable, so scripts cannot read it.
 // It is stored by the browser in IndexedDB; malware that copies the entire
@@ -14,11 +14,13 @@ import { PACKAGE_NAME } from './package-name.js';
 const BASE = `/${PACKAGE_NAME}`;
 const DB = PACKAGE_NAME;
 const STORE = 'keys';
+const DB_VERSION = 1;
+const DBSC_WAIT_MS = 1500; // head start for Chrome DBSC before the fallback binds
 const subtle = globalThis.crypto.subtle;
 
 function idb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
+    const req = indexedDB.open(DB, DB_VERSION);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -65,7 +67,7 @@ async function refresh() {
 
 export const SessionClient = {
   /** Bind this browser to the current session. Call once after login. */
-  async afterLogin({ waitForDbscMs = 1500 } = {}) {
+  async afterLogin({ waitForDbscMs = DBSC_WAIT_MS } = {}) {
     // Give Chrome a moment to complete DBSC registration on its own.
     await new Promise((r) => setTimeout(r, waitForDbscMs));
     const r = await fetch(`${BASE}/challenge`, { credentials: 'same-origin' });

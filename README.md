@@ -57,7 +57,7 @@ All events go to `onRisk(event)` and appear in `manager.stats()`.
 
 ## Options
 
-`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel-session'`), `cookieName` (`'__Host-kestrel-session'`), `store` (in-memory by default), `onRisk`, `now`.
+`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel-session'`), `cookieName` (`'__Host-kestrel-session'`), `store` (in-memory by default), `onRisk`, `now`. Defaults live in `src/defaults.js`. Call `manager.sweep()` periodically to drop expired entries.
 
 ## What was verified
 

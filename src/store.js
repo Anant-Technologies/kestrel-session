@@ -1,8 +1,9 @@
 // In-memory store. The interface is deliberately small so it can be swapped for
 // Redis or Postgres: sessions, short-lived cookie tokens, one-time challenges.
 import { randomBytes } from 'node:crypto';
+import { DEFAULTS, ID_BYTES } from './defaults.js';
 
-export const newId = (bytes = 32) => randomBytes(bytes).toString('base64url');
+export const newId = (bytes = ID_BYTES) => randomBytes(bytes).toString('base64url');
 
 export class MemoryStore {
   constructor() {
@@ -33,8 +34,8 @@ export class MemoryStore {
   }
 
   /** Drop expired entries. Call periodically in a long-running process. */
-  sweep(now) {
+  sweep(now, retentionMs = DEFAULTS.expiredTokenRetentionSec * 1000) {
     for (const [k, v] of this.challenges) if (v.exp <= now) this.challenges.delete(k);
-    for (const [k, v] of this.tokens) if (v.exp + 3600_000 <= now) this.tokens.delete(k);
+    for (const [k, v] of this.tokens) if (v.exp + retentionMs <= now) this.tokens.delete(k);
   }
 }
