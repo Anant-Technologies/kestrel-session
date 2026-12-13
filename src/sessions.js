@@ -204,7 +204,9 @@ export function createSessionManager(opts = {}) {
 
   // DBSC refresh: first call gets a challenge, second call carries the proof.
   router.post('/dbsc/refresh', (req, res) => {
-    const session = store.getSession(req.get('Secure-Session-Id') ?? '');
+    // Chrome sends Sec-Secure-Session-Id. It may arrive as a quoted string, so strip quotes.
+    const sid = (req.get('Sec-Secure-Session-Id') ?? '').replace(/^"(.*)"$/, '$1');
+    const session = store.getSession(sid);
     const proof = req.get('Secure-Session-Response');
     if (!proof) {
       const err = sessionUsable(session);

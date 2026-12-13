@@ -1,9 +1,12 @@
 // Demo: an Express app with device-bound sessions.
 //   npm install && npm start  ->  http://localhost:3000
+//   npm run cert && npm run start:https  ->  https://localhost:3443
 // Log in, then open the dashboard at /admin/<package-name> to see bindings and risk events.
 // (Demo login accepts any username; plug in your real auth here.)
 
 import express from 'express';
+import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSessionManager, PACKAGE_NAME } from '../src/index.js';
@@ -13,7 +16,7 @@ const app = express();
 app.set('trust proxy', 'loopback');
 
 const manager = createSessionManager({
-  cookieTtlSec: 300,
+  cookieTtlSec: 60,
   onRisk: (ev) => console.log(`[${PACKAGE_NAME} risk]`, ev.type, ev.action, ev.sessionId?.slice(0, 8)),
 });
 
@@ -38,5 +41,23 @@ app.get(`/admin/${PACKAGE_NAME}`, (req, res) => res.json(manager.stats()));
 
 app.get('/', (req, res) => res.sendFile(path.join(here, 'index.html')));
 
-const port = process.env.PORT ?? 3000;
-app.listen(port, () => console.log(`${PACKAGE_NAME} demo on http://localhost:${port}`));
+const useHttps = process.argv.includes('--https');
+const port = process.env.PORT ?? (useHttps ? 3443 : 3000);
+const ready = () => console.log(`${PACKAGE_NAME} demo on ${useHttps ? 'https' : 'http'}://localhost:${port}`);
+
+if (useHttps) {
+  const certDir = process.env.CERT_DIR ?? path.join(here, '../certs');
+  let tls;
+  try {
+    tls = {
+      key: fs.readFileSync(path.join(certDir, 'localhost-key.pem')),
+      cert: fs.readFileSync(path.join(certDir, 'localhost.pem')),
+    };
+  } catch {
+    console.error(`No certificate in ${certDir}. Run "npm run cert" first.`);
+    process.exit(1);
+  }
+  https.createServer(tls, app).listen(port, ready);
+} else {
+  app.listen(port, ready);
+}

@@ -89,12 +89,12 @@ async function fallbackRefresh(c, keys = c.keys, jwk = c.jwk) {
 }
 
 async function dbscRefresh(c) {
-  const first = await c.req('POST', `${BASE}/dbsc/refresh`, { headers: { 'Secure-Session-Id': c.sid } });
+  const first = await c.req('POST', `${BASE}/dbsc/refresh`, { headers: { 'Sec-Secure-Session-Id': c.sid } });
   assert.equal(first.status, 403);
   const m = /^"([^"]+)";id="([^"]+)"$/.exec(first.headers.get('secure-session-challenge'));
   assert.ok(m, 'challenge header format');
   const proof = await signProof(subtle, c.keys.privateKey, c.jwk, { jti: m[1] }, 'dbsc+jwt');
-  return c.req('POST', `${BASE}/dbsc/refresh`, { headers: { 'Secure-Session-Id': c.sid, 'Secure-Session-Response': proof } });
+  return c.req('POST', `${BASE}/dbsc/refresh`, { headers: { 'Sec-Secure-Session-Id': c.sid, 'Secure-Session-Response': proof } });
 }
 
 // ---------------------------------------------------------------------------
@@ -122,6 +122,12 @@ test('DBSC envelope: registration and the 403-challenge refresh dance', async ()
   assert.equal(r.status, 200);
   assert.equal(r.json.refresh_url, `${BASE}/dbsc/refresh`);
   assert.equal((await c.req('GET', '/api/me')).status, 200);
+});
+
+test('DBSC refresh accepts a quoted session id', async () => {
+  const c = await loginAndBind('quinn', { dbsc: true });
+  const r = await c.req('POST', `${BASE}/dbsc/refresh`, { headers: { 'Sec-Secure-Session-Id': `"${c.sid}"` } });
+  assert.equal(r.status, 403, 'session found, challenge issued');
 });
 
 test('stolen cookie dies at expiry: the thief cannot refresh without the key', async () => {
