@@ -10,7 +10,8 @@ export const DEFAULTS = Object.freeze({
   expiredTokenRetentionSec: 60 * 60,  // how long sweep() keeps expired cookie tokens
   maxRecentEvents: 50,                // events returned by stats()
   mode: 'enforce',                    // see CHOICES
-  keyMismatchAction: 'revoke',        // see CHOICES
+  keyMismatchAction: 'alert',         // see CHOICES
+  rateLimitPerMin: 300,               // requests per address; 0 turns the limit off
 });
 
 /** Allowed values for the settings that take a word. See CONFIGURATION.md. */

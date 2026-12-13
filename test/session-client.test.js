@@ -75,3 +75,23 @@ test('returns the original 401 when the server refuses to renew', async () => {
   const res = await kestrelClient.fetch('/api/me');
   assert.equal((await res.json()).error, 'no_session');
 });
+
+// Keep last: use() registers the extension for the rest of this file.
+test('a client extension signs its saved state and stores the reply', async () => {
+  const sent = [];
+  const stub = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (url !== `/${NAMESPACE}/refresh`) return stub(url, init);
+    sent.push(body.proof ? JSON.parse(Buffer.from(body.proof.split('.')[1], 'base64url')).ext : body.ext);
+    if (!body.proof) return reply(401, { error: 'proof_required', challenge: 'c1' });
+    hasCookie = true;
+    return reply(200, { ok: true, ext: { demo: 'new' } });
+  };
+  kestrelClient.use({ name: 'demo', claims: (state) => state, update: (data) => data });
+  saved = { sid: 's1', keys, jwk, ext: { demo: 'old' } };
+  assert.equal((await kestrelClient.fetch('/api/me')).status, 200);
+  assert.deepEqual(sent, [{ demo: 'old' }, { demo: 'old' }]);
+  assert.equal(saved.ext.demo, 'new');
+  globalThis.fetch = stub;
+});

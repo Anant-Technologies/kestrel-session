@@ -4,12 +4,13 @@ Dec 11, 2026 · @Hariraj Dyal · Working name; draft for discussion
 
 ## Summary
 
-kestrel-session is a drop-in SDK that makes a stolen session cookie useless within minutes, without the app rewriting its login. Web comes first; mobile is planned. It is built for app developers: SaaS, fintech and AI-API companies protecting their own users' sessions.
+kestrel-session is a drop-in SDK that limits a copied session cookie to a few minutes of use, without the app rewriting its login. Web comes first; mobile is planned. It is built for app developers: SaaS, fintech and AI-API companies protecting their own users' sessions.
 
 - **Problem:** passkeys closed the login door, so attackers now steal the session issued after login. Infostealers lift cookies, and a copied cookie works from any machine.
 - **Opening:** Chrome now ships Device Bound Session Credentials (DBSC), but each site must build new server endpoints. Safari and Firefox have no support, and native apps are not covered.
-- **Product:** one middleware that speaks DBSC where the browser supports it, falls back to a WebCrypto-signed session elsewhere, and detects cookie replay. Hardware keys in mobile SDKs are planned.
-- **First release:** the Express SDK (working prototype). Next.js is planned next.
+- **Product:** one middleware that speaks DBSC where the browser supports it, falls back to a WebCrypto-signed session elsewhere, and detects reuse of an old cookie. Hardware keys in mobile SDKs are planned.
+- **First release:** the free Express SDK (working prototype). Next.js is planned next.
+- **Editions:** a free SDK, and a paid add-on for detecting copied keys (planned).
 
 ## Why now
 
@@ -27,9 +28,20 @@ The gap: a strong primitive exists, but only in one browser family, and every ap
 - **Fintech and crypto:** a hijacked session can act on a user's account.
 - **B2B SaaS selling to enterprises:** security questionnaires increasingly ask how sessions are protected.
 
+## Editions
+
+| | Free | Paid                                                 |
+| --- | --- |------------------------------------------------------|
+| Package | kestrel-session | kestrel-session-lineage, a private add-on            |
+| Licence | Apache 2.0 | Commercial, annual subscription                      |
+| Stops a copied cookie once it expires | Yes | Yes                                                  |
+| Detects a copied private key | No | Yes, on the WebCrypto fallback path and DBSC support |
+
+The add-on plugs into the free SDK through its extension points, which are built. A licence that lapses should switch off the paid detection after a grace period, without signing users out.
+
 ## Product architecture
 
-The middleware runs inside the customer's server, so session cookies never leave it. A small browser script covers browsers without DBSC.
+The middleware runs inside the customer's server, so session cookies never pass through a third party. A small browser script covers browsers without DBSC.
 
 Private signing keys are created and kept on the user's device. The server stores only public keys.
 
@@ -38,20 +50,20 @@ Private signing keys are created and kept on the user's device. The server store
 | User's device | Private signing key: held by the browser in hardware with Chrome DBSC, or a non-extractable WebCrypto key (session-client.js) | The user's hardware and browser |
 | Customer's server | kestrel-session middleware; public key per session; session records; cookie tokens | The customer |
 
-The prototype keeps sessions in memory and stores cookie tokens as they are. Planned: Redis or Postgres storage, and storing tokens only as hashes.
+The server stores cookie tokens only as hashes. Sessions are kept in memory by default, or in Postgres or Redis with the included adapters. Both have been tested against live servers.
 
 **Later, optional (not built):** a hosted service that receives risk events and provides a dashboard and alerts. To be validated with early users.
 
 ## MVP scope
 
-The MVP proves one claim to early users: a cookie copied off a user's machine stops working within minutes, on every major browser, with under a day of integration work.
+The MVP sets out to prove one claim to early users: a cookie copied off a user's machine stops working within minutes. Coverage of every major browser and integration in under a day are goals still to be proven.
 
-**In scope (v0.1, about 10 weeks for one engineer). Items marked planned are not built yet.**
+**In scope (v0.1). Items marked planned are not built yet.**
 
 1. **Node middleware:** Express today, Next.js planned. Issues a short-lived session cookie (5 minutes) plus a binding record per session.
-2. **DBSC path:** registration and refresh endpoints following the W3C draft, so Chrome on Windows and macOS uses its hardware-held key. Written, but not yet tested against a real Chrome.
+2. **DBSC path:** registration and refresh endpoints following the W3C draft, so a supporting Chrome uses its hardware-held key. Tested with Chrome.
 3. **Fallback path:** a small browser script creates a non-extractable ECDSA P-256 key with WebCrypto and signs each refresh challenge. Covers Safari, Firefox and older Chrome.
-4. **Replay detection:** cookie token rotation with reuse detection. Reuse of a rotated cookie, or a refresh signed with the wrong key, revokes the session by default.
+4. **Replay detection:** cookie token rotation with reuse detection. Reuse of a rotated cookie revokes the session. A refresh signed with the wrong key is refused and reported.
 5. **Risk signals:** key mismatch, challenge replay, unbound session, rotated cookie reuse and IP address change, each passed to the app's `onRisk` handler. Planned: country change, concurrent use and step-up.
 6. **Minimal status view:** a JSON endpoint in the demo showing sessions bound (DBSC, fallback or unbound), revocations and recent events. A dashboard page is planned.
 
@@ -60,6 +72,8 @@ The MVP proves one claim to early users: a cookie copied off a user's machine st
 - The fallback key is software-held. It defeats cookie-only theft, which is what most infostealers sell, but malware that copies the whole browser profile may also copy the key. DBSC is the strong tier today; mobile hardware keys are planned.
 - Like DBSC itself, kestrel-session does not stop malware acting live on the user's device while it is resident. It forces the attacker to stay on the device, where endpoint tools can catch it.
 - A stolen short-lived cookie still works until it expires (5 minutes by default).
+- Binding a key needs a one-time value from the login response, so the cookie alone is not enough. Someone who can read that response can still bind their own key.
+- A copied private key and session ID can renew a session, and the free SDK may not notice.
 
 **Not in v0.1:** mobile SDKs, Python/Ruby/Go servers, IdP plug-ins, SOC 2, edge proxy, hosted service.
 

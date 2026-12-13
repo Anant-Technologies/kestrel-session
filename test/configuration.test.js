@@ -14,7 +14,7 @@ async function setup(t, options) {
   const kestrel = createKestrel({ now: () => time, onRisk: (ev) => events.push(ev), ...options });
   const app = express();
   app.use('/kestrel', kestrel.router);
-  app.post('/login', (req, res) => res.json({ sid: kestrel.startSession(req, res, 'u').id }));
+  app.post('/login', async (req, res) => res.json({ sid: (await kestrel.startSession(req, res, 'u')).id }));
   app.get('/me', kestrel.requireSession, (req, res) => res.json({ ok: true }));
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   t.after(() => server.close());

@@ -24,8 +24,8 @@ before(async () => {
   app.set('trust proxy', true); // tests set X-Forwarded-For to simulate networks
   app.use(BASE, kestrel.router);
   app.use(express.json());
-  app.post('/login', (req, res) => {
-    const s = kestrel.startSession(req, res, req.body.user);
+  app.post('/login', async (req, res) => {
+    const s = await kestrel.startSession(req, res, req.body.user);
     res.json({ sid: s.id });
   });
   app.get('/api/me', kestrel.requireSession, (req, res) => res.json({ user: req.boundSession.userId, method: req.boundSession.method }));
@@ -150,9 +150,9 @@ test('stolen cookie dies at expiry: the thief cannot refresh without the key', a
   assert.equal(attempt.status, 401);
   assert.equal(attempt.json.error, 'key_mismatch');
 
-  // Default policy: a wrong-key refresh revokes the session and raises an event.
-  assert.ok(risks.some((e) => e.type === 'refresh_key_mismatch' && e.sessionId === victim.sid && e.action === 'revoke'));
-  assert.equal((await fallbackRefresh(victim)).status, 401, 'victim must log in again');
+  // Default policy: refuse and alert, so a stranger cannot log the user out.
+  assert.ok(risks.some((e) => e.type === 'refresh_key_mismatch' && e.sessionId === victim.sid && e.action === 'alert'));
+  assert.equal((await fallbackRefresh(victim)).status, 200, 'victim carries on');
 });
 
 test('reusing a rotated cookie revokes the session', async () => {
@@ -251,40 +251,41 @@ test('logout revokes the session and the device key can no longer refresh', asyn
   assert.equal((await fallbackRefresh(Object.assign(c, { sid: saved.sid }))).json.error, 'revoked');
 });
 
-test('dashboard stats count bindings, revocations and events', () => {
-  const s = kestrel.stats();
+test('dashboard stats count bindings, revocations and events', async () => {
+  const s = await kestrel.stats();
   assert.ok(s.bound.webcrypto >= 1);
   assert.ok(s.bound.dbsc >= 1);
-  assert.ok(s.revoked >= 3);
+  assert.ok(s.revoked >= 2);
   assert.ok(s.events.length > 0);
 });
 
-test('sweep() keeps expired tokens for the configured time', () => {
+test('sweep() keeps expired tokens for the configured time', async () => {
   let time = 0;
   const m = createKestrel({ now: () => time, expiredTokenRetentionSec: 10 });
   m.store.putToken('t', { sessionId: 's', exp: 0 });
   time = 9_000;
-  m.sweep();
+  await m.sweep();
   assert.ok(m.store.getToken('t'), 'kept inside the retention time');
   time = 10_000;
-  m.sweep();
+  await m.sweep();
   assert.equal(m.store.getToken('t'), null);
 });
 
-test('stats() returns at most maxRecentEvents events', () => {
+test('stats() returns at most maxRecentEvents events', async () => {
   for (const max of [0, 2]) {
     const m = createKestrel({ maxRecentEvents: max, bindGraceSec: 0, now: () => clock });
     const headers = {};
     const res = { append: (k, v) => { headers[k] = v; }, set() {} };
-    const cookies = [1, 2, 3].map(() => {
-      m.startSession({ ip: '203.0.113.1' }, res, 'u');
-      return headers['Set-Cookie'].split(';')[0];
-    });
+    const cookies = [];
+    for (let i = 0; i < 3; i += 1) {
+      await m.startSession({ ip: '203.0.113.1' }, res, 'u');
+      cookies.push(headers['Set-Cookie'].split(';')[0]);
+    }
     advance(1); // past the zero-second binding grace, so each request raises an event
     for (const cookie of cookies) {
       const reply = { status() { return this; }, json() {} };
-      m.requireSession({ headers: { cookie }, ip: '203.0.113.1' }, reply, () => {});
+      await m.requireSession({ headers: { cookie }, ip: '203.0.113.1' }, reply, () => {});
     }
-    assert.equal(m.stats().events.length, max);
+    assert.equal((await m.stats()).events.length, max);
   }
 });
