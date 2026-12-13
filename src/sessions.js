@@ -14,7 +14,7 @@
 import express from 'express';
 import { MemoryStore, newId } from './store.js';
 import { verifyProof, jwkThumbprint } from './jwt.js';
-import { DEFAULTS, REQUEST_BODY_LIMIT, CHALLENGE_BYTES } from './defaults.js';
+import { DEFAULTS, CHOICES, REQUEST_BODY_LIMIT, CHALLENGE_BYTES } from './defaults.js';
 import { NAMESPACE } from '../public/namespace.js';
 
 const DBSC_TYP = 'dbsc+jwt';
@@ -40,15 +40,28 @@ export function createKestrel(opts = {}) {
     rotationGraceSec: opts.rotationGraceSec ?? DEFAULTS.rotationGraceSec,
     expiredTokenRetentionSec: opts.expiredTokenRetentionSec ?? DEFAULTS.expiredTokenRetentionSec,
     maxRecentEvents: opts.maxRecentEvents ?? DEFAULTS.maxRecentEvents,
-    mode: opts.mode ?? 'enforce',                     // 'enforce' | 'monitor'
-    keyMismatchAction: opts.keyMismatchAction ?? 'revoke',
+    mode: opts.mode ?? DEFAULTS.mode,
+    keyMismatchAction: opts.keyMismatchAction ?? DEFAULTS.keyMismatchAction,
     basePath: opts.basePath ?? `/${NAMESPACE}`,
     secureCookies: opts.secureCookies ?? true,
     onRisk: opts.onRisk ?? (() => {}),
     now: opts.now ?? (() => Date.now()),
   };
+  // Fail at startup: a typo such as 'enforced' must not silently weaken protection.
+  for (const [name, allowed] of Object.entries(CHOICES)) {
+    if (!allowed.includes(cfg[name])) {
+      throw new TypeError(`${name} must be one of ${allowed.join(', ')}; got ${JSON.stringify(cfg[name])}`);
+    }
+  }
   const { store } = cfg;
   const events = [];
+
+  /** Replace the risk handler, at startup or while running. */
+  function setOnRisk(handler) {
+    if (typeof handler !== 'function') throw new TypeError('onRisk must be a function');
+    cfg.onRisk = handler;
+  }
+  setOnRisk(cfg.onRisk);
 
   // ---------- helpers ----------
 
@@ -87,7 +100,8 @@ export function createKestrel(opts = {}) {
     const ev = { type, action, sessionId: session?.id, userId: session?.userId, at: cfg.now(), detail };
     events.push(ev);
     if (action === 'revoke' && session) revoke(session, type);
-    try { cfg.onRisk(ev); } catch { /* never let a webhook break auth */ }
+    // Never let a webhook break auth, whether it throws or returns a rejected promise.
+    try { Promise.resolve(cfg.onRisk(ev)).catch(() => {}); } catch { /* ignored */ }
     return ev;
   }
 
@@ -317,5 +331,5 @@ export function createKestrel(opts = {}) {
     store.sweep?.(cfg.now(), cfg.expiredTokenRetentionSec * 1000);
   }
 
-  return { router, requireSession, startSession, revoke, stats, sweep, config: cfg, store };
+  return { router, requireSession, startSession, revoke, stats, sweep, setOnRisk, config: cfg, store };
 }

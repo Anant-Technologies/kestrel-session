@@ -1,7 +1,7 @@
 // Demo: an Express app with device-bound sessions.
-//   npm install && npm start  ->  http://localhost:3000
-//   npm run cert && npm run start:https  ->  https://localhost:3443
-// Log in, then open the dashboard at /admin/<namespace> to see bindings and risk events.
+//   COOKIE_TTL_SEC=60 npm install && npm start  ->  http://localhost:3000
+//   COOKIE_TTL_SEC=60 npm run cert && npm run start:https  ->  https://localhost:3443
+// Log in, then open the dashboard at /admin/kestrel to see bindings and risk events.
 // (Demo login accepts any username; plug in your real auth here.)
 
 import express from 'express';
@@ -16,8 +16,11 @@ const app = express();
 app.set('trust proxy', 'loopback');
 
 const kestrel = createKestrel({
-  // Shorten for a quicker demo: COOKIE_TTL_SEC=60 npm start. Unset uses the library default.
+  // Shorten for a quicker demo: COOKIE_TTL_SEC=60 npm start. Unset uses the library default which is 300 seconds.
   cookieTtlSec: process.env.COOKIE_TTL_SEC ? Number(process.env.COOKIE_TTL_SEC) : undefined,
+  // Try other behaviour without editing code, e.g. MODE=monitor KEY_MISMATCH_ACTION=alert npm start
+  mode: process.env.MODE || undefined,
+  keyMismatchAction: process.env.KEY_MISMATCH_ACTION || undefined,
   onRisk: (ev) => console.log(`[${NAMESPACE} risk]`, ev.type, ev.action, ev.sessionId?.slice(0, 8)),
 });
 

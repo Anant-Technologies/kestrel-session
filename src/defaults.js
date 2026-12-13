@@ -9,6 +9,14 @@ export const DEFAULTS = Object.freeze({
   rotationGraceSec: 10,               // in-flight requests after a refresh
   expiredTokenRetentionSec: 60 * 60,  // how long sweep() keeps expired cookie tokens
   maxRecentEvents: 50,                // events returned by stats()
+  mode: 'enforce',                    // see CHOICES
+  keyMismatchAction: 'revoke',        // see CHOICES
+});
+
+/** Allowed values for the settings that take a word. See CONFIGURATION.md. */
+export const CHOICES = Object.freeze({
+  mode: Object.freeze(['enforce', 'monitor']),
+  keyMismatchAction: Object.freeze(['revoke', 'alert']),
 });
 
 // Fixed on purpose: not options, so they cannot be weakened by configuration.

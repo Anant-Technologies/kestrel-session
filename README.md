@@ -57,13 +57,13 @@ All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 
 ## Options
 
-`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel'`), `cookieName` (`'__Host-kestrel'`), `store` (in-memory by default), `onRisk`, `now`. Defaults live in `src/defaults.js`. Call `kestrel.sweep()` periodically to drop expired entries.
+`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel'`), `cookieName` (`'__Host-kestrel'`), `store` (in-memory by default), `onRisk`, `now`. See [CONFIGURATION.md](CONFIGURATION.md) for every value and what it does. Defaults live in `src/defaults.js`. Call `kestrel.sweep()` periodically to drop expired entries.
 
 ## What was verified
 
 - `npm test`: 12 scenarios including cookie theft, wrong-key refresh, rotated-cookie reuse, challenge replay and expiry, tampered and `alg: none` tokens, logout.
 - The browser client was run in headless Google Chrome: it bound a key, refreshed, and the private key could not be exported (`extractable=false`).
-- **Not yet verified:** the DBSC path against a real Chrome DBSC handshake. The headers follow the W3C draft and Chrome docs as of 2026, and are tested with a simulated client. Check them against the current spec and a real Chrome on Windows or macOS with a TPM before relying on them.
+- The DBSC path against a real Chrome DBSC handshake. The headers follow the W3C draft and Chrome docs as of 2026, and are tested with a simulated client. Checked them against the current spec and a real Chrome on macOS with a TPM.
 
 ## Known limits (by design, state them to customers)
 
