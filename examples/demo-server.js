@@ -10,15 +10,17 @@ import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createKestrel, NAMESPACE } from '../src/index.js';
+import { storeFromEnv } from './store-from-env.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.set('trust proxy', 'loopback');
 
 const kestrel = createKestrel({
+  store: await storeFromEnv(), // REDIS_URL or DATABASE_URL; otherwise in memory
   // Shorten for a quicker demo: COOKIE_TTL_SEC=60 npm start. Unset uses the library default which is 300 seconds.
   cookieTtlSec: process.env.COOKIE_TTL_SEC ? Number(process.env.COOKIE_TTL_SEC) : undefined,
-  // Try other behaviour without editing code, e.g. MODE=monitor KEY_MISMATCH_ACTION=alert npm start
+  // Try other behaviour without editing code, e.g. MODE=monitor KEY_MISMATCH_ACTION=revoke npm start
   mode: process.env.MODE || undefined,
   keyMismatchAction: process.env.KEY_MISMATCH_ACTION || undefined,
   onRisk: (ev) => console.log(`[${NAMESPACE} risk]`, ev.type, ev.action, ev.sessionId?.slice(0, 8)),
@@ -28,22 +30,54 @@ app.use(kestrel.config.basePath, kestrel.router);
 app.use(express.static(path.join(here, '../public')));
 app.use(express.json());
 
-app.post('/login', (req, res) => {
+app.post('/login', kestrel.rateLimit, async (req, res, next) => {
   const user = String(req.body?.username ?? '').trim();
   if (!user) return res.status(400).json({ error: 'username required' });
   // ...verify password / passkey / OAuth here...
-  const s = kestrel.startSession(req, res, user);
-  res.json({ ok: true, sid: s.id });
+  try {
+    const s = await kestrel.startSession(req, res, user);
+    res.json({ ok: true, sid: s.id });
+  } catch (e) {
+    next(e);
+  }
 });
 
 app.get('/api/me', kestrel.requireSession, (req, res) => {
   res.json({ user: req.boundSession.userId, boundWith: req.boundSession.method });
 });
 
-// Demo only: protect this with admin auth in a real app.
-app.get(`/admin/${NAMESPACE}`, (req, res) => res.json(kestrel.stats()));
+// A sensitive action: needs a fresh signature, not just the cookie.
+app.post('/api/transfer', kestrel.requireProof, (req, res) => res.json({ ok: true }));
+
+// The demo listens on this machine only. Set HOST=0.0.0.0 to reach it from elsewhere;
+// the dashboard then also needs "Authorization: Bearer $ADMIN_TOKEN".
+const host = process.env.HOST || 'localhost';
+const localOnly = ['localhost', '127.0.0.1', '::1'].includes(host);
+
+// Events carry session ids, user names and IPs: use real admin auth in a real app.
+app.get(`/admin/${NAMESPACE}`, async (req, res, next) => {
+  const token = process.env.ADMIN_TOKEN;
+  if (!localOnly && !(token && req.get('Authorization') === `Bearer ${token}`)) {
+    return res.status(401).json({ error: 'admin_auth_required' });
+  }
+  try {
+    res.json(await kestrel.stats());
+  } catch (e) {
+    next(e);
+  }
+});
 
 app.get('/', (req, res) => res.sendFile(path.join(here, 'index.html')));
+
+// Reply to errors without stack traces or file paths.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error(err);
+  res.status(status).json({ error: status === 500 ? 'server_error' : 'bad_request' });
+});
+
+setInterval(() => kestrel.sweep().catch(console.error), 60_000).unref();
 
 const useHttps = process.argv.includes('--https');
 const port = process.env.PORT ?? (useHttps ? 3443 : 3000);
@@ -61,7 +95,7 @@ if (useHttps) {
     console.error(`No certificate in ${certDir}. Run "npm run cert" first.`);
     process.exit(1);
   }
-  https.createServer(tls, app).listen(port, ready);
+  https.createServer(tls, app).listen(port, host, ready);
 } else {
-  app.listen(port, ready);
+  app.listen(port, host, ready);
 }

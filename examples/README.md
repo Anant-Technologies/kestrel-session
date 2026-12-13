@@ -8,8 +8,8 @@ cookie, and see how far a thief gets with it. It takes about three minutes.
 | `demo-server.js` | The server: login, a protected `/api/me` and a JSON dashboard |
 | `index.html` | The page with **Log in**, **Call /api/me** and **Log out** |
 
-The demo login accepts any username. It is not real authentication, and the
-dashboard is not protected, so don't deploy it as it is.
+The demo login accepts any username. It is not real authentication, so don't
+deploy it as it is.
 
 ## Setup
 
@@ -144,11 +144,28 @@ if your Chrome version has it. Software keys give up DBSC's hardware protection.
 | What you see | Likely reason |
 | --- | --- |
 | `session_expired` on the first `curl` | The 60 seconds had passed. Log out, log in and copy the new value |
-| `no_session` on the first `curl` | The value is incomplete, or you logged out or restarted the server |
-| Everything reset | Sessions are kept in memory, so restarting the server clears them |
+| `no_session` on the first `curl` | The value is incomplete, or you logged out, or restarted a server that keeps sessions in memory |
+| Everything reset | By default sessions are kept in memory, so restarting the server clears them (see below) |
 
 ## What this does not show
 
 - The demo covers the WebCrypto fallback and Chrome's DBSC.
 - A thief has access until the cookie expires. Two clients using it at the same
   time is not detected.
+
+The demo listens on this machine only. `HOST=0.0.0.0 ADMIN_TOKEN=<secret> npm start` opens it to other machines, and the dashboard then needs that token.
+
+## Keeping sessions in a database
+
+The demo keeps sessions in memory unless you set one of these. `--no-save` keeps
+the library out of the SDK's own `package.json`:
+
+```bash
+npm install --no-save pg
+DATABASE_URL=postgres://user:password@localhost:5432/dbname npm start
+```
+
+```bash
+npm install --no-save redis
+REDIS_URL=redis://localhost:6379 npm start
+```

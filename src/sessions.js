@@ -12,6 +12,7 @@
 // Verify against the current spec and a real Chrome build before production.
 
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { MemoryStore, newId } from './store.js';
 import { verifyProof, jwkThumbprint } from './jwt.js';
 import { DEFAULTS, CHOICES, REQUEST_BODY_LIMIT, CHALLENGE_BYTES } from './defaults.js';
@@ -19,12 +20,31 @@ import { NAMESPACE } from '../public/namespace.js';
 
 const DBSC_TYP = 'dbsc+jwt';
 const FALLBACK_TYP = `${NAMESPACE}+jwt`;
+// Separate types, so a proof made for one purpose cannot be used for another.
+const ACTION_TYP = `${NAMESPACE}-action+jwt`;
+const LOGOUT_TYP = `${NAMESPACE}-logout+jwt`;
+const RATE_WINDOW_MS = 60_000;
+
+/** The store only ever sees hashes, so a leaked database holds no usable cookie. */
+const digest = (secret) => createHash('sha256').update(secret).digest('base64url');
+
+const STORE_METHODS = [
+  'withSession', 'createSession', 'getSession', 'saveSession', 'listSessions',
+  'putToken', 'getToken', 'deleteToken', 'tokensForSession', 'putChallenge', 'takeChallenge',
+];
+const HOOKS = ['onBind', 'onChallenge', 'onRefresh'];
+
+// Express 4 does not catch rejected promises, so pass them to next().
+const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
 function parseCookies(header = '') {
   const out = {};
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch { /* a malformed cookie counts as absent */ }
   }
   return out;
 }
@@ -42,10 +62,12 @@ export function createKestrel(opts = {}) {
     maxRecentEvents: opts.maxRecentEvents ?? DEFAULTS.maxRecentEvents,
     mode: opts.mode ?? DEFAULTS.mode,
     keyMismatchAction: opts.keyMismatchAction ?? DEFAULTS.keyMismatchAction,
+    rateLimitPerMin: opts.rateLimitPerMin ?? DEFAULTS.rateLimitPerMin,
     basePath: opts.basePath ?? `/${NAMESPACE}`,
     secureCookies: opts.secureCookies ?? true,
     onRisk: opts.onRisk ?? (() => {}),
     now: opts.now ?? (() => Date.now()),
+    extensions: opts.extensions ?? [],
   };
   // Fail at startup: a typo such as 'enforced' must not silently weaken protection.
   for (const [name, allowed] of Object.entries(CHOICES)) {
@@ -53,8 +75,24 @@ export function createKestrel(opts = {}) {
       throw new TypeError(`${name} must be one of ${allowed.join(', ')}; got ${JSON.stringify(cfg[name])}`);
     }
   }
-  const { store } = cfg;
+  const { store, extensions } = cfg;
   const events = [];
+
+  const missing = STORE_METHODS.filter((m) => typeof store[m] !== 'function');
+  if (missing.length) throw new TypeError(`store is missing: ${missing.join(', ')}`);
+  if (!Array.isArray(extensions)) throw new TypeError('extensions must be an array');
+  const names = new Set();
+  for (const ext of extensions) {
+    if (typeof ext?.name !== 'string' || !ext.name || names.has(ext.name)) {
+      throw new TypeError('every extension needs a unique name');
+    }
+    names.add(ext.name);
+    for (const hook of HOOKS) {
+      if (ext[hook] !== undefined && typeof ext[hook] !== 'function') {
+        throw new TypeError(`${ext.name}.${hook} must be a function`);
+      }
+    }
+  }
 
   /** Replace the risk handler, at startup or while running. */
   function setOnRisk(handler) {
@@ -69,55 +107,136 @@ export function createKestrel(opts = {}) {
     return `Path=/; HttpOnly; SameSite=Lax${cfg.secureCookies ? '; Secure' : ''}`;
   }
 
-  function issueToken(session, res) {
+  const hits = new Map(); // ip -> requests in the current window
+  let windowStart = 0;
+
+  /** Per-address limit, counted in this process. Also usable on your login route. */
+  function rateLimit(req, res, next) {
+    if (!cfg.rateLimitPerMin) return next();
+    const now = cfg.now();
+    if (now - windowStart >= RATE_WINDOW_MS) {
+      windowStart = now;
+      hits.clear();
+    }
+    const count = (hits.get(req.ip) ?? 0) + 1;
+    hits.set(req.ip, count);
+    if (count <= cfg.rateLimitPerMin) return next();
+    res.set('Retry-After', String(Math.ceil((windowStart + RATE_WINDOW_MS - now) / 1000)));
+    return res.status(429).json({ error: 'rate_limited' });
+  }
+
+  const locked = (sessionId, fn) => (sessionId ? store.withSession(sessionId, fn) : fn());
+
+  async function issueToken(session, res) {
     const now = cfg.now();
     // Supersede the current token: reuse after the grace window = theft signal.
     if (session.currentToken) {
-      const old = store.getToken(session.currentToken);
-      if (old && !old.supersededAt) store.putToken(session.currentToken, { ...old, supersededAt: now });
+      const old = await store.getToken(session.currentToken);
+      if (old && !old.supersededAt) await store.putToken(session.currentToken, { ...old, supersededAt: now });
     }
     const token = newId();
     const exp = now + cfg.cookieTtlSec * 1000;
-    store.putToken(token, { sessionId: session.id, exp });
-    session.currentToken = token;
-    store.saveSession(session);
+    await store.putToken(digest(token), { sessionId: session.id, exp });
+    session.currentToken = digest(token);
+    await store.saveSession(session);
     res.append('Set-Cookie', `${cfg.cookieName}=${token}; Max-Age=${cfg.cookieTtlSec}; ${cookieAttrs()}`);
     return { token, exp };
   }
 
-  function newChallenge(session) {
+  async function newChallenge(session, ext) {
     const c = newId(CHALLENGE_BYTES);
-    store.putChallenge(c, { sessionId: session.id, exp: cfg.now() + cfg.challengeTtlSec * 1000 });
+    await store.putChallenge(digest(c), { sessionId: session.id, exp: cfg.now() + cfg.challengeTtlSec * 1000, ext });
     return c;
   }
 
-  function consumeChallenge(session, c) {
-    const rec = c ? store.takeChallenge(c) : null;
-    return !!rec && rec.sessionId === session.id && rec.exp > cfg.now();
+  /** Returns the stored record when the challenge is valid for this session, else null. */
+  async function consumeChallenge(session, c) {
+    const rec = typeof c === 'string' ? await store.takeChallenge(digest(c)) : null;
+    return rec && rec.sessionId === session.id && rec.exp > cfg.now() ? rec : null;
   }
 
-  function risk(session, type, action, detail = {}) {
+  // ---------- extensions ----------
+
+  /**
+   * Run one hook on every extension. Returned state is only collected here; the
+   * caller stores it, so a later rejection or error leaves nothing half-done.
+   */
+  async function runHooks(hook, session, req, claims, challenge) {
+    const out = { state: {}, data: {}, response: {}, reject: null };
+    const { id, userId, method, createdAt } = session;
+    for (const ext of extensions) {
+      const r = await ext[hook]?.({
+        session: { id, userId, method, createdAt },
+        req,
+        claims: claims?.[ext.name],
+        challenge: challenge?.[ext.name],
+        state: session.ext?.[ext.name],
+      });
+      if (!r) continue;
+      if (r.reject) {
+        const state = r.state === undefined ? {} : { [ext.name]: r.state };
+        return { ...out, state, response: {}, reject: { type: `${ext.name}_rejected`, ...r.reject } };
+      }
+      if (r.state !== undefined) out.state[ext.name] = r.state;
+      if (r.data !== undefined) out.data[ext.name] = r.data;
+      if (r.response !== undefined) out.response[ext.name] = r.response;
+    }
+    return out;
+  }
+
+  const some = (obj) => (Object.keys(obj).length ? obj : undefined);
+
+  /** Store what the hooks returned. Returns an error reply when one rejected. */
+  async function settle(session, hooks) {
+    if (some(hooks.state)) {
+      session.ext = { ...session.ext, ...hooks.state };
+      await store.saveSession(session);
+    }
+    if (!hooks.reject) return null;
+    const { type, error = 'rejected', action } = hooks.reject;
+    if (action) await risk(session, type, action);
+    return { status: 401, error };
+  }
+
+  async function risk(session, type, action, detail = {}) {
     const ev = { type, action, sessionId: session?.id, userId: session?.userId, at: cfg.now(), detail };
     events.push(ev);
-    if (action === 'revoke' && session) revoke(session, type);
+    if (events.length > cfg.maxRecentEvents) events.splice(0, events.length - cfg.maxRecentEvents);
+    if (action === 'revoke' && session) await revokeLocked(session, type);
     // Never let a webhook break auth, whether it throws or returns a rejected promise.
     try { Promise.resolve(cfg.onRisk(ev)).catch(() => {}); } catch { /* ignored */ }
     return ev;
   }
 
-  function revoke(session, reason = 'manual') {
+  /** Only call while holding the session's lock. */
+  async function revokeLocked(session, reason) {
     session.revoked = { reason, at: cfg.now() };
-    for (const [tok] of store.tokensForSession(session.id)) store.deleteToken(tok);
+    for (const [tok] of await store.tokensForSession(session.id)) await store.deleteToken(tok);
     session.currentToken = null;
-    store.saveSession(session);
+    await store.saveSession(session);
   }
 
-  function sessionFromCookie(req) {
+  /** End a session. Do not await this inside an extension hook: return `reject` there. */
+  async function revoke(session, reason = 'manual') {
+    await locked(session.id, async () => {
+      const current = (await store.getSession(session.id)) ?? session;
+      await revokeLocked(current, reason);
+      Object.assign(session, { revoked: current.revoked, currentToken: null });
+    });
+  }
+
+  async function sessionFromCookie(req) {
     const token = parseCookies(req.headers.cookie)[cfg.cookieName];
     if (!token) return { token: null };
-    const rec = store.getToken(token);
+    const rec = await store.getToken(digest(token));
     if (!rec) return { token, rec: null };
-    return { token, rec, session: store.getSession(rec.sessionId) };
+    return { token, rec, session: await store.getSession(rec.sessionId) };
+  }
+
+  /** Find the cookie's session, then run fn on a fresh copy while holding its lock. */
+  async function withCookieSession(req, fn) {
+    const { rec } = await sessionFromCookie(req);
+    return locked(rec?.sessionId, async () => fn(await sessionFromCookie(req)));
   }
 
   function sessionUsable(session) {
@@ -125,6 +244,19 @@ export function createKestrel(opts = {}) {
     if (session.revoked) return 'revoked';
     if (cfg.now() - session.createdAt > cfg.sessionMaxAgeSec * 1000) return 'session_too_old';
     return null;
+  }
+
+  /**
+   * Why this cookie may not change its session (register a key, log out), or null.
+   * A rotated-away cookie counts as reuse, as in requireSession. Hold the lock.
+   */
+  async function staleCookie(req, { rec, session }) {
+    if (!rec || !session) return 'no_session';
+    if (rotatedAway(rec)) {
+      await risk(session, 'rotated_token_reuse', 'revoke', { ip: req.ip });
+      return 'revoked';
+    }
+    return rec.exp <= cfg.now() ? 'no_session' : null;
   }
 
   function dbscConfig(session) {
@@ -140,9 +272,9 @@ export function createKestrel(opts = {}) {
   // ---------- core operations ----------
 
   /** Call after your own login succeeds (password, passkey, OAuth callback...). */
-  function startSession(req, res, userId) {
+  async function startSession(req, res, userId) {
     const now = cfg.now();
-    const session = store.createSession({
+    const session = await store.createSession({
       id: newId(),
       userId,
       createdAt: now,
@@ -154,21 +286,27 @@ export function createKestrel(opts = {}) {
       currentToken: null,
       flaggedUnbound: false,
     });
-    issueToken(session, res);
-    const c = newChallenge(session);
+    await issueToken(session, res);
+    const c = await newChallenge(session);
     // Chrome with DBSC picks this up and registers a TPM-backed key automatically.
     res.set('Secure-Session-Registration', `(ES256);path="${cfg.basePath}/dbsc/start";challenge="${c}"`);
-    // The fallback client reads these to bind on browsers without DBSC.
-    const c2 = newChallenge(session);
-    res.set(`${NAMESPACE}-Challenge`, c2);
+    // The fallback client binds with these. They are given out only here, in the
+    // login response, so holding the cookie is not enough to register a key.
+    const challenge = await newChallenge(session);
+    res.set(`${NAMESPACE}-Challenge`, challenge);
     res.set(`${NAMESPACE}-Id`, session.id);
-    return session;
+    return { ...session, registration: { sid: session.id, challenge } };
   }
 
-  function bind(session, proof, typ) {
+  async function bind(session, proof, typ, req) {
     const err = sessionUsable(session);
     if (err) return { status: 401, error: err };
     if (session.jwk) return { status: 409, error: 'already_bound' };
+    // Registration closes with the grace time, so a cookie copied later cannot claim the session.
+    if (bindOverdue(session)) {
+      await risk(session, 'late_bind', 'alert', { ip: req.ip });
+      return { status: 401, error: 'binding_window_closed' };
+    }
     let verified;
     try {
       verified = verifyProof(proof, { expectedTyp: typ });
@@ -176,15 +314,25 @@ export function createKestrel(opts = {}) {
     } catch (e) {
       return { status: 400, error: e.message };
     }
-    if (!consumeChallenge(session, verified.payload.jti)) return { status: 401, error: 'stale_challenge' };
+    const challenge = await consumeChallenge(session, verified.payload.jti);
+    if (!challenge) return { status: 401, error: 'stale_challenge' };
+    const method = typ === DBSC_TYP ? 'dbsc' : 'webcrypto';
+    // Chrome decides what a DBSC proof contains, so extensions cover the fallback only.
+    let response;
+    if (method === 'webcrypto') {
+      const hooks = await runHooks('onBind', { ...session, method }, req, verified.payload.ext);
+      if (hooks.reject) return settle(session, hooks);
+      if (some(hooks.state)) session.ext = { ...session.ext, ...hooks.state };
+      response = some(hooks.response);
+    }
     session.jwk = verified.jwk;
     session.jkt = jwkThumbprint(verified.jwk);
-    session.method = typ === DBSC_TYP ? 'dbsc' : 'webcrypto';
-    store.saveSession(session);
-    return { status: 200 };
+    session.method = method;
+    await store.saveSession(session);
+    return { status: 200, ext: response };
   }
 
-  function refresh(session, proof, typ, req) {
+  async function refresh(session, proof, typ, req) {
     const err = sessionUsable(session);
     if (err) return { status: 401, error: err };
     if (!session.jwk) return { status: 401, error: 'not_bound' };
@@ -193,128 +341,225 @@ export function createKestrel(opts = {}) {
       verified = verifyProof(proof, { expectedJwk: session.jwk, expectedTyp: typ });
     } catch (e) {
       if (e.message === 'key_mismatch') {
-        risk(session, 'refresh_key_mismatch', cfg.keyMismatchAction, { ip: req.ip });
+        await risk(session, 'refresh_key_mismatch', cfg.keyMismatchAction, { ip: req.ip });
         return { status: 401, error: 'key_mismatch' };
       }
       return { status: 400, error: e.message };
     }
-    if (!consumeChallenge(session, verified.payload.jti)) {
-      risk(session, 'challenge_replay', 'alert', { ip: req.ip });
+    const challenge = await consumeChallenge(session, verified.payload.jti);
+    if (!challenge) {
+      await risk(session, 'challenge_replay', 'alert', { ip: req.ip });
       return { status: 401, error: 'stale_challenge' };
     }
-    return { status: 200 };
+    if (session.method !== 'webcrypto') return { status: 200 };
+    const hooks = await runHooks('onRefresh', session, req, verified.payload.ext, challenge.ext);
+    return (await settle(session, hooks)) ?? { status: 200, ext: some(hooks.response) };
   }
 
   // ---------- routes ----------
 
   const router = express.Router();
+  router.use(rateLimit);
   router.use(express.json({ limit: REQUEST_BODY_LIMIT }));
 
   // DBSC registration: Chrome POSTs a signed JWT carrying its new public key.
-  router.post('/dbsc/start', (req, res) => {
-    const { session } = sessionFromCookie(req);
-    const result = bind(session, req.get('Secure-Session-Response'), DBSC_TYP);
-    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
-    issueToken(session, res);
-    res.json(dbscConfig(session));
-  });
+  router.post('/dbsc/start', wrap(async (req, res) => {
+    await withCookieSession(req, async (found) => {
+      const { session } = found;
+      const stale = await staleCookie(req, found);
+      if (stale) return res.status(401).json({ error: stale });
+      const result = await bind(session, req.get('Secure-Session-Response'), DBSC_TYP, req);
+      if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+      await issueToken(session, res);
+      res.json(dbscConfig(session));
+    });
+  }));
 
   // DBSC refresh: first call gets a challenge, second call carries the proof.
-  router.post('/dbsc/refresh', (req, res) => {
+  router.post('/dbsc/refresh', wrap(async (req, res) => {
     // Chrome sends Sec-Secure-Session-Id. It may arrive as a quoted string, so strip quotes.
     const sid = (req.get('Sec-Secure-Session-Id') ?? '').replace(/^"(.*)"$/, '$1');
-    const session = store.getSession(sid);
-    const proof = req.get('Secure-Session-Response');
-    if (!proof) {
-      const err = sessionUsable(session);
-      if (err) return res.status(401).json({ error: err });
-      const c = newChallenge(session);
-      res.set('Secure-Session-Challenge', `"${c}";id="${session.id}"`);
-      return res.status(403).end();
-    }
-    const result = refresh(session, proof, DBSC_TYP, req);
-    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
-    issueToken(session, res);
-    res.json(dbscConfig(session));
-  });
+    await locked(sid, async () => {
+      const session = await store.getSession(sid);
+      const proof = req.get('Secure-Session-Response');
+      if (!proof) {
+        const err = sessionUsable(session) ?? (session.jwk ? null : 'not_bound');
+        if (err) return res.status(401).json({ error: err });
+        const c = await newChallenge(session);
+        res.set('Secure-Session-Challenge', `"${c}";id="${session.id}"`);
+        return res.status(403).end();
+      }
+      const result = await refresh(session, proof, DBSC_TYP, req);
+      if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+      await issueToken(session, res);
+      res.json(dbscConfig(session));
+    });
+  }));
 
-  // Fallback: fetch a registration challenge (if the login headers were missed).
-  router.get('/challenge', (req, res) => {
-    const { rec, session } = sessionFromCookie(req);
-    const err = !rec || rec.exp <= cfg.now() ? 'no_session' : sessionUsable(session);
-    if (err) return res.status(401).json({ error: err });
-    res.json({ challenge: newChallenge(session), sid: session.id, bound: !!session.jwk });
-  });
+  // Fallback: ask whether this session still needs a key. Hands out no challenge.
+  router.get('/challenge', wrap(async (req, res) => {
+    await withCookieSession(req, async (found) => {
+      const { session } = found;
+      const err = (await staleCookie(req, found))
+        ?? sessionUsable(session)
+        ?? (bindOverdue(session) ? 'binding_window_closed' : null);
+      if (err) return res.status(401).json({ error: err });
+      res.json({ sid: session.id, bound: !!session.jwk });
+    });
+  }));
 
   // Fallback registration.
-  router.post('/register', (req, res) => {
-    const { session } = sessionFromCookie(req);
-    const result = bind(session, req.body?.proof, FALLBACK_TYP);
-    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
-    const { exp } = issueToken(session, res);
-    res.json({ ok: true, sid: session.id, method: session.method, exp });
-  });
+  router.post('/register', wrap(async (req, res) => {
+    await withCookieSession(req, async (found) => {
+      const { session } = found;
+      const stale = await staleCookie(req, found);
+      if (stale) return res.status(401).json({ error: stale });
+      const result = await bind(session, req.body?.proof, FALLBACK_TYP, req);
+      if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+      const { exp } = await issueToken(session, res);
+      res.json({ ok: true, sid: session.id, method: session.method, exp, ext: result.ext });
+    });
+  }));
 
   // Fallback refresh: no proof -> challenge; with proof -> fresh cookie.
-  router.post('/refresh', (req, res) => {
-    const session = store.getSession(req.body?.sid ?? '');
-    if (!req.body?.proof) {
-      const err = sessionUsable(session);
-      if (err) return res.status(401).json({ error: err });
-      return res.status(401).json({ error: 'proof_required', challenge: newChallenge(session) });
-    }
-    const result = refresh(session, req.body.proof, FALLBACK_TYP, req);
-    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
-    const { exp } = issueToken(session, res);
-    res.json({ ok: true, exp });
-  });
+  router.post('/refresh', wrap(async (req, res) => {
+    const sid = typeof req.body?.sid === 'string' ? req.body.sid : '';
+    await locked(sid, async () => {
+      const session = await store.getSession(sid);
+      if (!req.body?.proof) {
+        // Nothing to renew without a key, so issue no challenge.
+        const err = sessionUsable(session) ?? (session.jwk ? null : 'not_bound');
+        if (err) return res.status(401).json({ error: err });
+        // These claims are not signed yet; the proof that follows is.
+        const hooks = session.method === 'webcrypto'
+          ? await runHooks('onChallenge', session, req, req.body?.ext)
+          : { state: {}, data: {}, response: {}, reject: null };
+        const rejected = await settle(session, hooks);
+        if (rejected) return res.status(rejected.status).json({ error: rejected.error });
+        const challenge = await newChallenge(session, some(hooks.data));
+        return res.status(401).json({ error: 'proof_required', challenge, ext: some(hooks.response) });
+      }
+      const result = await refresh(session, req.body.proof, FALLBACK_TYP, req);
+      if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+      const { exp } = await issueToken(session, res);
+      res.json({ ok: true, exp, ext: result.ext });
+    });
+  }));
 
-  router.post('/logout', (req, res) => {
-    const { session } = sessionFromCookie(req);
-    if (session) revoke(session, 'logout');
+  router.post('/logout', wrap(async (req, res) => {
+    // A signed request ends the session even when the cookie has already expired.
+    const sid = typeof req.body?.sid === 'string' ? req.body.sid : '';
+    if (sid && req.body.proof) {
+      await locked(sid, async () => {
+        const session = await store.getSession(sid);
+        if (!session?.jwk || session.revoked) return;
+        let verified;
+        try {
+          verified = verifyProof(req.body.proof, { expectedJwk: session.jwk, expectedTyp: LOGOUT_TYP });
+        } catch {
+          return;
+        }
+        if (await consumeChallenge(session, verified.payload.jti)) await revokeLocked(session, 'logout');
+      });
+    }
+    await withCookieSession(req, async (found) => {
+      // Only a current cookie may end the session.
+      if (!(await staleCookie(req, found))) await revokeLocked(found.session, 'logout');
+    });
     res.append('Set-Cookie', `${cfg.cookieName}=; Max-Age=0; ${cookieAttrs()}`);
     res.json({ ok: true });
-  });
+  }));
 
   // ---------- guard for your own routes ----------
 
-  function requireSession(req, res, next) {
-    const now = cfg.now();
-    const { token, rec, session } = sessionFromCookie(req);
-    if (!token || !rec) return res.status(401).json({ error: 'no_session' });
+  const rotatedAway = (rec) => !!rec.supersededAt && cfg.now() - rec.supersededAt > cfg.rotationGraceSec * 1000;
+  const bindOverdue = (session) => !session.jwk && cfg.now() - session.createdAt > cfg.bindGraceSec * 1000;
 
-    if (rec.supersededAt && now - rec.supersededAt > cfg.rotationGraceSec * 1000) {
+  /** True when checking this request will change the session, so it needs the lock. */
+  function needsWrite(req, { rec, session }) {
+    if (!rec || !session) return false;
+    if (rotatedAway(rec)) return true;
+    if (sessionUsable(session) || rec.exp <= cfg.now()) return false;
+    return (bindOverdue(session) && !session.flaggedUnbound) || (!!session.lastIp && req.ip !== session.lastIp);
+  }
+
+  /** Returns { error, sid? } to refuse the request, or { session } to allow it. */
+  async function check(req, { token, rec, session }) {
+    if (!token || !rec) return { error: 'no_session' };
+
+    if (rotatedAway(rec)) {
       // Someone is using a cookie the real client already rotated away from.
-      risk(session, 'rotated_token_reuse', 'revoke', { ip: req.ip });
-      return res.status(401).json({ error: 'revoked' });
+      await risk(session, 'rotated_token_reuse', 'revoke', { ip: req.ip });
+      return { error: 'revoked' };
     }
     const err = sessionUsable(session);
-    if (err) return res.status(401).json({ error: err });
-    if (rec.exp <= now) return res.status(401).json({ error: 'session_expired', sid: session.id });
+    if (err) return { error: err };
+    if (rec.exp <= cfg.now()) return { error: 'session_expired', sid: session.id };
 
-    if (!session.jwk && now - session.createdAt > cfg.bindGraceSec * 1000) {
+    if (bindOverdue(session)) {
       if (!session.flaggedUnbound) {
         session.flaggedUnbound = true;
-        store.saveSession(session);
-        risk(session, 'unbound_session', 'alert');
+        await store.saveSession(session);
+        await risk(session, 'unbound_session', 'alert');
       }
-      if (cfg.mode === 'enforce') return res.status(401).json({ error: 'binding_required' });
+      if (cfg.mode === 'enforce') return { error: 'binding_required' };
     }
 
     if (session.lastIp && req.ip !== session.lastIp) {
-      risk(session, 'network_change', 'alert', { from: session.lastIp, to: req.ip });
+      await risk(session, 'network_change', 'alert', { from: session.lastIp, to: req.ip });
       session.lastIp = req.ip;
-      store.saveSession(session);
+      await store.saveSession(session);
     }
+    return { session };
+  }
 
+  const requireSession = wrap(async (req, res, next) => {
+    const found = await sessionFromCookie(req);
+    const result = needsWrite(req, found)
+      ? await withCookieSession(req, (fresh) => check(req, fresh))
+      : await check(req, found);
+    const { session, ...refusal } = result;
+    if (!session) return res.status(401).json(refusal);
     req.boundSession = { sessionId: session.id, userId: session.userId, method: session.method };
     next();
+  });
+
+  /** Check the signature sent with this request. Returns an error word, or null. */
+  async function checkProof(req, session) {
+    if (!session || session.revoked) return 'revoked';
+    // Chrome signs DBSC proofs itself, so the page cannot sign an action with that key.
+    if (session.method !== 'webcrypto') return 'reauth_required';
+    const proof = req.get(`${NAMESPACE}-Proof`);
+    if (!proof) return 'proof_required';
+    let verified;
+    try {
+      verified = verifyProof(proof, { expectedJwk: session.jwk, expectedTyp: ACTION_TYP });
+    } catch (e) {
+      if (e.message === 'key_mismatch') await risk(session, 'action_key_mismatch', cfg.keyMismatchAction, { ip: req.ip });
+      return 'proof_invalid';
+    }
+    if (!(await consumeChallenge(session, verified.payload.jti))) {
+      await risk(session, 'challenge_replay', 'alert', { ip: req.ip });
+      return 'stale_challenge';
+    }
+    const { htm, htu } = verified.payload;
+    return htm === req.method && htu === req.originalUrl ? null : 'proof_invalid';
   }
+
+  const proofGuard = wrap(async (req, res, next) => {
+    const { sessionId } = req.boundSession;
+    const error = await locked(sessionId, async () => checkProof(req, await store.getSession(sessionId)));
+    if (error) return res.status(401).json({ error });
+    next();
+  });
+
+  // For sensitive actions: a current cookie and a signature over this method and URL.
+  const requireProof = [requireSession, proofGuard];
 
   // ---------- dashboard data ----------
 
-  function stats() {
-    const all = [...store.sessions.values()];
+  async function stats() {
+    const all = await store.listSessions();
     const live = all.filter((s) => !s.revoked);
     return {
       sessions: all.length,
@@ -326,10 +571,10 @@ export function createKestrel(opts = {}) {
     };
   }
 
-  /** Drop expired challenges and tokens. Call periodically in a long-running process. */
-  function sweep() {
-    store.sweep?.(cfg.now(), cfg.expiredTokenRetentionSec * 1000);
+  /** Drop expired and finished records. Call periodically in a long-running process. */
+  async function sweep() {
+    await store.sweep?.(cfg.now(), cfg.expiredTokenRetentionSec * 1000, cfg.sessionMaxAgeSec * 1000);
   }
 
-  return { router, requireSession, startSession, revoke, stats, sweep, setOnRisk, config: cfg, store };
+  return { router, requireSession, requireProof, rateLimit, startSession, revoke, stats, sweep, setOnRisk, config: cfg, store };
 }

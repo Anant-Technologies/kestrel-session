@@ -5,7 +5,7 @@ Most apps only need to think about three settings.
 ```js
 const kestrel = createKestrel({
   mode: 'enforce',              // or 'monitor'
-  keyMismatchAction: 'revoke',  // or 'alert'
+  keyMismatchAction: 'alert',   // or 'revoke'
   onRisk: (ev) => console.log(ev.type, ev.action),
 });
 ```
@@ -15,7 +15,19 @@ startup.
 
 ## `mode`: a browser never registered its key
 
-A browser has 60 seconds after login to register a key.
+A browser has 60 seconds after login to register a key. After that,
+registration is refused in both modes, and the user logs in again to get one.
+
+Registering also needs a one-time value that is sent only with the login
+response, so a copied cookie is not enough. In the browser, pass that response:
+
+```js
+const response = await fetch('/login', { method: 'POST', body });
+await kestrelClient.afterLogin({ response });
+```
+
+If your login ends in a redirect, render `startSession(...).registration` into
+the page and pass it as `afterLogin({ registration })`. Treat it as a secret.
 
 - **`'enforce'`** (default): after that, its requests are refused.
 - **`'monitor'`**: its requests are still allowed. Use this while rolling out.
@@ -29,8 +41,9 @@ cookie expires (5 minutes), because without a key it cannot be renewed.
 
 The renewal is always refused. This setting decides what happens to the session.
 
-- **`'revoke'`** (default): the session ends, and the real user logs in again.
-- **`'alert'`**: the session carries on.
+- **`'alert'`** (default): the session carries on, so someone who only knows the
+  session id cannot log the user out.
+- **`'revoke'`**: the session ends, and the real user logs in again.
 
 ## `onRisk`: be told about suspicious activity
 
@@ -49,15 +62,43 @@ ignored.
 | `refresh_key_mismatch` | Wrong key | your `keyMismatchAction` |
 | `challenge_replay` | A challenge was reused or too old | `alert` |
 | `unbound_session` | No key registered in time | `alert` |
+| `late_bind` | A key was offered after the 60 seconds | `alert` |
+| `action_key_mismatch` | A signed action used the wrong key | your `keyMismatchAction` |
 | `network_change` | New IP address | `alert` |
 
 Each event also has `userId`, `sessionId`, `at` (time) and `detail` (such as the
 IP address).
 
+## Sensitive actions
+
+A copied cookie works until it expires. For actions such as changing a password,
+require a signature from the registered key as well:
+
+```js
+app.post('/password', kestrel.requireProof, handler);   // server
+await kestrelClient.confirmedFetch('/password', init);  // browser
+```
+
+The signature covers the method and URL, not the body. Chrome DBSC sessions
+cannot sign from the page, so they get `reauth_required`: ask the user to log in
+again (password or passkey).
+
+## Rate limit
+
+Each address may call `/kestrel/*` 300 times a minute (`rateLimitPerMin`, `0`
+turns it off). Put the same limit on your login route:
+
+```js
+app.post('/login', kestrel.rateLimit, yourAuth, handler);
+```
+
+The count is kept in each server process. Behind a proxy, set Express
+`trust proxy`, or every user shares one address.
+
 ## Trying settings in the demo
 
 ```bash
-MODE=monitor KEY_MISMATCH_ACTION=alert npm start
+MODE=monitor KEY_MISMATCH_ACTION=revoke npm start
 ```
 
 ## Everything else
@@ -70,9 +111,95 @@ MODE=monitor KEY_MISMATCH_ACTION=alert npm start
 | `sessionMaxAgeSec` (longest session) | 30 days |
 | `rotationGraceSec` (old cookie still accepted) | 10 seconds |
 | `expiredTokenRetentionSec` (kept by `sweep()`) | 1 hour |
-| `maxRecentEvents` (returned by `stats()`) | 50 |
+| `maxRecentEvents` (events kept for `stats()`) | 50 |
 | `basePath` (changing it breaks the browser client) | `'/kestrel'` |
 | `cookieName` | `'__Host-kestrel'` |
 | `secureCookies` (required by a `__Host-` name) | `true` |
-| `store` | in memory |
+| `store` (see below) | in memory |
+| `extensions` (see below) | none |
+| `rateLimitPerMin` | 300 |
 | `now` (clock, for tests) | `Date.now` |
+
+## Calls that return a promise
+
+`startSession`, `revoke`, `stats` and `sweep` must be awaited. `await
+startSession(...)` before you send the login response, or the cookie is missing.
+
+## `store`: keep sessions in a database
+
+Methods may return promises. A store needs: `createSession`, `getSession`,
+`saveSession`, `listSessions`, `putToken`, `getToken`, `deleteToken`,
+`tokensForSession`, `putChallenge`, `takeChallenge`, `withSession` and,
+optionally, `sweep`. See `src/store.js`.
+
+Two database stores are built in. Each needs its client library, which you
+install yourself.
+
+Postgres (11 or later), with `npm install pg`:
+
+```js
+import pg from 'pg';
+const store = new PostgresStore(new pg.Pool({ connectionString: process.env.DATABASE_URL }));
+await store.init(); // creates the tables if they are missing
+const kestrel = createKestrel({ store });
+setInterval(() => kestrel.sweep().catch(console.error), 60_000).unref();
+```
+
+Each request that changes a session holds one pool connection while it does so.
+PgBouncer must not be in transaction mode, because the lock belongs to a
+connection.
+
+Redis (6.2 or later), with `npm install redis`:
+
+```js
+import { createClient } from 'redis';
+const client = await createClient({ url: process.env.REDIS_URL }).connect();
+const kestrel = createKestrel({ store: new RedisStore(client) });
+```
+
+To test both stores against throwaway databases, see the top of
+`test/live-stores.test.js`.
+
+If you change `sessionMaxAgeSec`, pass the same value to the store as `maxAgeMs`.
+
+Nothing is removed until you call `kestrel.sweep()`, for example once a minute.
+It drops expired cookies and challenges, and sessions that are revoked, too old,
+or never registered a key.
+
+- `takeChallenge(c)` must read and delete in one step.
+- `withSession(id, fn)` must stop any other change to that session, on any
+  server, until `fn` finishes. The in-memory lock covers one process only.
+
+## `extensions`: add your own checks
+
+Each extension has a unique `name` and any of these hooks:
+
+| Hook | When it runs |
+| --- | --- |
+| `onBind` | A browser registers its key |
+| `onChallenge` | A browser asks to renew |
+| `onRefresh` | A renewal proof has passed the built-in checks |
+
+A hook receives `session`, `req`, `claims` (sent by the browser), `state` (saved
+for this session) and, in `onRefresh`, `challenge` (data kept by `onChallenge`).
+It may return:
+
+- `state`: saved for the session (`onBind`, `onRefresh`)
+- `data`: kept with the challenge (`onChallenge`)
+- `response`: sent back to the browser
+- `reject: { error, action }`: refuse, with `action` `'alert'` or `'revoke'`
+
+Claims are signed in `onBind` and `onRefresh`, but not yet in `onChallenge`.
+
+Hooks run only for the WebCrypto fallback, not for Chrome DBSC. Do not call
+`kestrel.revoke` inside a hook; return `reject` instead.
+
+In the browser, add the matching part before `afterLogin()`:
+
+```js
+kestrelClient.use({
+  name: 'example',
+  claims: (state) => state,          // what to sign and send
+  update: (reply, state) => reply,   // what to save
+});
+```

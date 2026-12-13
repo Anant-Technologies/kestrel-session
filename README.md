@@ -6,7 +6,7 @@ A working prototype of the kestrel-session MVP: session cookies that live 5 minu
 
 ```bash
 npm install
-npm test          # 12 end-to-end tests over real HTTP with real ES256 signatures
+npm test          # end-to-end tests over real HTTP with real ES256 signatures
 npm start         # demo on http://localhost:3000, dashboard JSON at /admin/kestrel
 ```
 
@@ -19,9 +19,11 @@ import { createKestrel } from './src/index.js';
 const kestrel = createKestrel({ onRisk: (ev) => sendToSiem(ev) });
 
 app.use('/kestrel', kestrel.router);           // binding + refresh endpoints
-app.post('/login', yourAuth, (req, res) => {
-  kestrel.startSession(req, res, req.user.id);           // after your own login succeeds
-  res.json({ ok: true });
+app.post('/login', yourAuth, async (req, res, next) => {
+  try {
+    await kestrel.startSession(req, res, req.user.id);   // after your own login succeeds
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 app.get('/api/*', kestrel.requireSession, handler);      // req.boundSession.userId is set
 ```
@@ -30,7 +32,8 @@ In the browser (only needed for browsers without DBSC):
 
 ```js
 import { kestrelClient } from '/session-client.js';
-await kestrelClient.afterLogin();                 // binds a non-extractable key (skips if DBSC bound)
+const response = await fetch('/login', init);     // your login call
+await kestrelClient.afterLogin({ response });     // binds a non-extractable key (skips if DBSC bound)
 const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it expires
 ```
 
@@ -47,41 +50,47 @@ Detection runs on every request:
 
 | Signal | Default action |
 | --- | --- |
-| Refresh signed by a different key | Revoke session |
+| Refresh signed by a different key | Reject, alert |
 | Cookie reused after the client rotated past it (10s grace) | Revoke session |
 | Challenge replayed or older than 60s | Reject, alert |
 | Session still unbound 60s after login | Block (`mode: 'enforce'`) or allow (`'monitor'`), alert |
+| Key offered more than 60s after login | Reject, alert |
 | Request from a new IP | Alert only |
 
 All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 
 ## Options
 
-`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel'`), `cookieName` (`'__Host-kestrel'`), `store` (in-memory by default), `onRisk`, `now`. See [CONFIGURATION.md](CONFIGURATION.md) for every value and what it does. Defaults live in `src/defaults.js`. Call `kestrel.sweep()` periodically to drop expired entries.
+`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'alert'`), `rateLimitPerMin` (300), `basePath` (`'/kestrel'`), `cookieName` (`'__Host-kestrel'`), `store` (in-memory by default), `onRisk`, `now`. See [CONFIGURATION.md](CONFIGURATION.md) for every value and what it does. Defaults live in `src/defaults.js`. Call `kestrel.sweep()` periodically to drop expired entries and finished sessions.
 
 ## What was verified
 
-- `npm test`: 12 scenarios including cookie theft, wrong-key refresh, rotated-cookie reuse, challenge replay and expiry, tampered and `alg: none` tokens, logout.
+- `npm test`: cookie theft, wrong-key refresh, rotated-cookie reuse, challenge replay and expiry, tampered and `alg: none` tokens, logout, extension hooks and a promise-based store.
 - The browser client was run in headless Google Chrome: it bound a key, refreshed, and the private key could not be exported (`extractable=false`).
-- The DBSC path against a real Chrome DBSC handshake. The headers follow the W3C draft and Chrome docs as of 2026, and are tested with a simulated client. Checked them against the current spec and a real Chrome on macOS with a TPM.
+- `PostgresStore` and `RedisStore` were tested against real servers (`test/live-stores.test.js`, skipped unless you set their URLs).
+- The DBSC path was tested with a real Chrome. The automated tests use a simulated client.
 
 ## Known limits (by design, state them to customers)
 
 - A stolen cookie still works until it expires (5 minutes by default).
 - The session-client.js key is software-held in IndexedDB. It stops cookie-only theft, but malware that copies the whole browser profile may copy it too. DBSC and mobile hardware keys are the strong tier.
 - Like DBSC, this does not stop malware acting live on the user's device.
-- The wrong-key-revokes policy lets someone holding a stolen session id log the real user out. Set `keyMismatchAction: 'alert'` if that trade-off is wrong for you.
+- A wrong-key renewal is refused and reported, not revoked. Set `keyMismatchAction: 'revoke'` to end the session instead; then anyone holding a session id can log that user out.
+- `requireProof` protects sensitive actions on the fallback path only. It signs the method and URL, not the body.
 
 ## Before production
 
-Persistent store (Redis/Postgres) with TTL sweeping, rate limits on `/kestrel/*`, CSRF protection on your own routes, multi-instance testing, a real DBSC test on Chrome, an external security review.
+A persistent store (`PostgresStore` and `RedisStore` are included), `rateLimit` on your login route, a shared limit if you run several servers, admin authentication on anything that shows `stats()` (it includes session ids, user ids and IP addresses), an error handler that hides stack traces, CSRF protection on your own routes, multi-instance testing, an external security review.
 
 ## Layout
 
 ```
 src/sessions.js            core: binding, refresh, detection, Express router + guard
 src/jwt.js                 ES256 proof verification, JWK thumbprints (node:crypto only)
-src/store.js               in-memory store (swap for Redis/Postgres)
+src/store.js               in-memory store and per-session lock
+src/redis-store.js         Redis store
+src/postgres-store.js      Postgres store
+src/session-expiry.js      when a database store may drop a session
 public/namespace.js        prefix for routes, cookie and headers
 public/session-core.js     isomorphic signing core (browser + tests share it)
 public/session-client.js   browser fallback client
