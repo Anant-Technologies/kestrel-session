@@ -88,3 +88,7 @@ public/session-client.js   browser fallback client
 examples/                  demo server and page
 test/                      end-to-end tests
 ```
+
+## License
+
+[Apache License 2.0](LICENSE)
