@@ -1,18 +1,18 @@
 // Browser fallback for sessions on browsers without DBSC.
 // Usage:
-//   import { SessionClient } from '/session-client.js';
-//   await SessionClient.afterLogin();             // binds this browser (skips if Chrome DBSC already did)
-//   const res = await SessionClient.fetch('/api/me'); // refreshes the short-lived cookie when needed
+//   import { kestrelClient } from '/session-client.js';
+//   await kestrelClient.afterLogin();             // binds this browser (skips if Chrome DBSC already did)
+//   const res = await kestrelClient.fetch('/api/me'); // refreshes the short-lived cookie when needed
 //
 // Security note: the private key is non-extractable, so scripts cannot read it.
 // It is stored by the browser in IndexedDB; malware that copies the entire
 // browser profile may be able to reuse it. DBSC (TPM-backed) is the strong tier.
 
 import { generateDeviceKey, exportPublicJwk, signProof } from './session-core.js';
-import { PACKAGE_NAME } from './package-name.js';
+import { NAMESPACE } from './namespace.js';
 
-const BASE = `/${PACKAGE_NAME}`;
-const DB = PACKAGE_NAME;
+const BASE = `/${NAMESPACE}`;
+const DB = NAMESPACE;
 const STORE = 'keys';
 const DB_VERSION = 1;
 const DBSC_WAIT_MS = 1500; // head start for Chrome DBSC before the fallback binds
@@ -65,7 +65,7 @@ async function refresh() {
   if (!r.ok) throw new Error((await r.json()).error ?? 'refresh_failed');
 }
 
-export const SessionClient = {
+export const kestrelClient = {
   /** Bind this browser to the current session. Call once after login. */
   async afterLogin({ waitForDbscMs = DBSC_WAIT_MS } = {}) {
     // Give Chrome a moment to complete DBSC registration on its own.

@@ -3,7 +3,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateDeviceKey, exportPublicJwk } from '../public/session-core.js';
-import { PACKAGE_NAME } from '../public/package-name.js';
+import { NAMESPACE } from '../public/namespace.js';
 
 const subtle = globalThis.crypto.subtle;
 const keys = await generateDeviceKey(subtle);
@@ -38,7 +38,7 @@ globalThis.indexedDB = {
 let hasCookie, revoked, refreshCalls;
 const reply = (status, body) => new Response(JSON.stringify(body), { status });
 globalThis.fetch = async (url, init = {}) => {
-  if (url !== `/${PACKAGE_NAME}/refresh`) {
+  if (url !== `/${NAMESPACE}/refresh`) {
     return hasCookie ? reply(200, { user: 'alice' }) : reply(401, { error: 'no_session' });
   }
   refreshCalls += 1;
@@ -48,7 +48,7 @@ globalThis.fetch = async (url, init = {}) => {
   return reply(200, { ok: true });
 };
 
-const { SessionClient } = await import('../public/session-client.js');
+const { kestrelClient } = await import('../public/session-client.js');
 
 beforeEach(() => {
   saved = { sid: 's1', keys, jwk };
@@ -58,20 +58,20 @@ beforeEach(() => {
 });
 
 test('renews after the browser has dropped the expired cookie', async () => {
-  const res = await SessionClient.fetch('/api/me');
+  const res = await kestrelClient.fetch('/api/me');
   assert.equal(res.status, 200);
   assert.equal(refreshCalls, 2);
 });
 
 test('returns the original 401 when this browser has no device key', async () => {
   saved = null;
-  const res = await SessionClient.fetch('/api/me');
+  const res = await kestrelClient.fetch('/api/me');
   assert.equal((await res.json()).error, 'no_session');
   assert.equal(refreshCalls, 0);
 });
 
 test('returns the original 401 when the server refuses to renew', async () => {
   revoked = true;
-  const res = await SessionClient.fetch('/api/me');
+  const res = await kestrelClient.fetch('/api/me');
   assert.equal((await res.json()).error, 'no_session');
 });

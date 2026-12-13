@@ -39,11 +39,11 @@ COOKIE_TTL_SEC=60 npm start
 Do this within 60 seconds of logging in.
 
 1. Open DevTools → **Application** → **Cookies** → `http://localhost:3000` and
-   copy the value of `__Host-kestrel-session`.
+   copy the value of `__Host-kestrel`.
 2. In a second terminal, save it, replacing `PASTE_VALUE`:
 
 ```bash
-COOKIE='__Host-kestrel-session=PASTE_VALUE'
+COOKIE='__Host-kestrel=PASTE_VALUE'
 ```
 
 3. Use it as the thief:
@@ -136,7 +136,7 @@ if your Chrome version has it. Software keys give up DBSC's hardware protection.
 ## See what the server recorded
 
 - The server terminal shows a line with `rotated_token_reuse revoke`.
-- <http://localhost:3000/admin/kestrel-session> lists the revoked session and the
+- <http://localhost:3000/admin/kestrel> lists the revoked session and the
   event.
 
 ## If something differs

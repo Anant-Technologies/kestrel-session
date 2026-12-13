@@ -15,10 +15,10 @@ import express from 'express';
 import { MemoryStore, newId } from './store.js';
 import { verifyProof, jwkThumbprint } from './jwt.js';
 import { DEFAULTS, REQUEST_BODY_LIMIT, CHALLENGE_BYTES } from './defaults.js';
-import { PACKAGE_NAME } from '../public/package-name.js';
+import { NAMESPACE } from '../public/namespace.js';
 
 const DBSC_TYP = 'dbsc+jwt';
-const FALLBACK_TYP = `${PACKAGE_NAME}+jwt`;
+const FALLBACK_TYP = `${NAMESPACE}+jwt`;
 
 function parseCookies(header = '') {
   const out = {};
@@ -29,10 +29,10 @@ function parseCookies(header = '') {
   return out;
 }
 
-export function createSessionManager(opts = {}) {
+export function createKestrel(opts = {}) {
   const cfg = {
     store: opts.store ?? new MemoryStore(),
-    cookieName: opts.cookieName ?? `__Host-${PACKAGE_NAME}`,
+    cookieName: opts.cookieName ?? `__Host-${NAMESPACE}`,
     cookieTtlSec: opts.cookieTtlSec ?? DEFAULTS.cookieTtlSec,
     challengeTtlSec: opts.challengeTtlSec ?? DEFAULTS.challengeTtlSec,
     bindGraceSec: opts.bindGraceSec ?? DEFAULTS.bindGraceSec,
@@ -42,7 +42,7 @@ export function createSessionManager(opts = {}) {
     maxRecentEvents: opts.maxRecentEvents ?? DEFAULTS.maxRecentEvents,
     mode: opts.mode ?? 'enforce',                     // 'enforce' | 'monitor'
     keyMismatchAction: opts.keyMismatchAction ?? 'revoke',
-    basePath: opts.basePath ?? `/${PACKAGE_NAME}`,
+    basePath: opts.basePath ?? `/${NAMESPACE}`,
     secureCookies: opts.secureCookies ?? true,
     onRisk: opts.onRisk ?? (() => {}),
     now: opts.now ?? (() => Date.now()),
@@ -146,8 +146,8 @@ export function createSessionManager(opts = {}) {
     res.set('Secure-Session-Registration', `(ES256);path="${cfg.basePath}/dbsc/start";challenge="${c}"`);
     // The fallback client reads these to bind on browsers without DBSC.
     const c2 = newChallenge(session);
-    res.set(`${PACKAGE_NAME}-Challenge`, c2);
-    res.set(`${PACKAGE_NAME}-Id`, session.id);
+    res.set(`${NAMESPACE}-Challenge`, c2);
+    res.set(`${NAMESPACE}-Id`, session.id);
     return session;
   }
 

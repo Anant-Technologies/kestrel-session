@@ -7,7 +7,7 @@ A working prototype of the kestrel-session MVP: session cookies that live 5 minu
 ```bash
 npm install
 npm test          # 12 end-to-end tests over real HTTP with real ES256 signatures
-npm start         # demo on http://localhost:3000, dashboard JSON at /admin/kestrel-session
+npm start         # demo on http://localhost:3000, dashboard JSON at /admin/kestrel
 ```
 
 Requires Node 20 or newer.
@@ -15,32 +15,32 @@ Requires Node 20 or newer.
 ## Integrating it (about 5 lines)
 
 ```js
-import { createSessionManager } from './src/index.js';
-const manager = createSessionManager({ onRisk: (ev) => sendToSiem(ev) });
+import { createKestrel } from './src/index.js';
+const kestrel = createKestrel({ onRisk: (ev) => sendToSiem(ev) });
 
-app.use('/kestrel-session', manager.router);           // binding + refresh endpoints
+app.use('/kestrel', kestrel.router);           // binding + refresh endpoints
 app.post('/login', yourAuth, (req, res) => {
-  manager.startSession(req, res, req.user.id);           // after your own login succeeds
+  kestrel.startSession(req, res, req.user.id);           // after your own login succeeds
   res.json({ ok: true });
 });
-app.get('/api/*', manager.requireSession, handler);      // req.boundSession.userId is set
+app.get('/api/*', kestrel.requireSession, handler);      // req.boundSession.userId is set
 ```
 
 In the browser (only needed for browsers without DBSC):
 
 ```js
-import { SessionClient } from '/session-client.js';
-await SessionClient.afterLogin();                 // binds a non-extractable key (skips if DBSC bound)
-const res = await SessionClient.fetch('/api/me'); // renews the cookie when it expires
+import { kestrelClient } from '/session-client.js';
+await kestrelClient.afterLogin();                 // binds a non-extractable key (skips if DBSC bound)
+const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it expires
 ```
 
 ## How it works
 
 | Step | Chrome with DBSC | Other browsers (session-client.js) |
 | --- | --- | --- |
-| Login | Server sends `Secure-Session-Registration` | Server sends `kestrel-session-Challenge` and `kestrel-session-Id` |
-| Bind | Chrome creates a TPM-backed key, posts a signed JWT to `/kestrel-session/dbsc/start` | session-client.js creates a non-extractable WebCrypto P-256 key, posts a signed JWT to `/kestrel-session/register` |
-| Every ~5 min | Chrome calls `/kestrel-session/dbsc/refresh`, gets a 403 challenge, signs it | `SessionClient.fetch` sees `session_expired` or `no_session`, calls `/kestrel-session/refresh`, signs the challenge |
+| Login | Server sends `Secure-Session-Registration` | Server sends `kestrel-Challenge` and `kestrel-Id` |
+| Bind | Chrome creates a TPM-backed key, posts a signed JWT to `/kestrel/dbsc/start` | session-client.js creates a non-extractable WebCrypto P-256 key, posts a signed JWT to `/kestrel/register` |
+| Every ~5 min | Chrome calls `/kestrel/dbsc/refresh`, gets a 403 challenge, signs it | `kestrelClient.fetch` sees `session_expired` or `no_session`, calls `/kestrel/refresh`, signs the challenge |
 | Result | New short-lived cookie | New short-lived cookie |
 
 Detection runs on every request:
@@ -53,11 +53,11 @@ Detection runs on every request:
 | Session still unbound 60s after login | Block (`mode: 'enforce'`) or allow (`'monitor'`), alert |
 | Request from a new IP | Alert only |
 
-All events go to `onRisk(event)` and appear in `manager.stats()`.
+All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 
 ## Options
 
-`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel-session'`), `cookieName` (`'__Host-kestrel-session'`), `store` (in-memory by default), `onRisk`, `now`. Defaults live in `src/defaults.js`. Call `manager.sweep()` periodically to drop expired entries.
+`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'revoke'`), `basePath` (`'/kestrel'`), `cookieName` (`'__Host-kestrel'`), `store` (in-memory by default), `onRisk`, `now`. Defaults live in `src/defaults.js`. Call `kestrel.sweep()` periodically to drop expired entries.
 
 ## What was verified
 
@@ -74,7 +74,7 @@ All events go to `onRisk(event)` and appear in `manager.stats()`.
 
 ## Before production
 
-Persistent store (Redis/Postgres) with TTL sweeping, rate limits on `/kestrel-session/*`, CSRF protection on your own routes, multi-instance testing, a real DBSC test on Chrome, an external security review.
+Persistent store (Redis/Postgres) with TTL sweeping, rate limits on `/kestrel/*`, CSRF protection on your own routes, multi-instance testing, a real DBSC test on Chrome, an external security review.
 
 ## Layout
 
@@ -82,7 +82,7 @@ Persistent store (Redis/Postgres) with TTL sweeping, rate limits on `/kestrel-se
 src/sessions.js            core: binding, refresh, detection, Express router + guard
 src/jwt.js                 ES256 proof verification, JWK thumbprints (node:crypto only)
 src/store.js               in-memory store (swap for Redis/Postgres)
-public/package-name.js     the package name, defined once
+public/namespace.js        prefix for routes, cookie and headers
 public/session-core.js     isomorphic signing core (browser + tests share it)
 public/session-client.js   browser fallback client
 examples/                  demo server and page

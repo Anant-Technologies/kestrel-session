@@ -4,32 +4,31 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { webcrypto } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { createSessionManager, PACKAGE_NAME } from '../src/index.js';
+import { createKestrel, NAMESPACE } from '../src/index.js';
 import { generateDeviceKey, exportPublicJwk, signProof } from '../public/session-core.js';
 
 const subtle = webcrypto.subtle;
 let clock = Date.parse('2026-12-11T12:00:00Z');
 const risks = [];
-const BASE = `/${PACKAGE_NAME}`;
-const TYP = `${PACKAGE_NAME}+jwt`;
-let server, base, manager;
+const BASE = `/${NAMESPACE}`;
+const TYP = `${NAMESPACE}+jwt`;
+let server, base, kestrel;
 
 before(async () => {
-  manager = createSessionManager({
+  kestrel = createKestrel({
     now: () => clock,
     secureCookies: false,
     onRisk: (ev) => risks.push(ev),
   });
   const app = express();
   app.set('trust proxy', true); // tests set X-Forwarded-For to simulate networks
-  app.use(BASE, manager.router);
+  app.use(BASE, kestrel.router);
   app.use(express.json());
   app.post('/login', (req, res) => {
-    const s = manager.startSession(req, res, req.body.user);
+    const s = kestrel.startSession(req, res, req.body.user);
     res.json({ sid: s.id });
   });
-  app.get('/api/me', manager.requireSession, (req, res) => res.json({ user: req.boundSession.userId, method: req.boundSession.method }));
+  app.get('/api/me', kestrel.requireSession, (req, res) => res.json({ user: req.boundSession.userId, method: req.boundSession.method }));
   await new Promise((r) => { server = app.listen(0, r); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -62,7 +61,7 @@ async function loginAndBind(user, { dbsc = false, ip } = {}) {
   const c = new Client(ip);
   const login = await c.req('POST', '/login', { body: { user } });
   assert.equal(login.status, 200);
-  c.sid = login.headers.get(`${PACKAGE_NAME}-id`);
+  c.sid = login.headers.get(`${NAMESPACE}-id`);
   c.keys = await generateDeviceKey(subtle);
   c.jwk = await exportPublicJwk(subtle, c.keys.publicKey);
 
@@ -73,7 +72,7 @@ async function loginAndBind(user, { dbsc = false, ip } = {}) {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.equal(r.json.session_identifier, c.sid);
   } else {
-    const challenge = login.headers.get(`${PACKAGE_NAME}-challenge`);
+    const challenge = login.headers.get(`${NAMESPACE}-challenge`);
     const proof = await signProof(subtle, c.keys.privateKey, c.jwk, { jti: challenge, sid: c.sid });
     const r = await c.req('POST', `${BASE}/register`, { body: { proof } });
     assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -224,10 +223,10 @@ test('a network change raises an alert but does not block', async () => {
 test('tampered and malformed proofs are rejected', async () => {
   const c = new Client();
   const login = await c.req('POST', '/login', { body: { user: 'jack' } });
-  const sid = login.headers.get(`${PACKAGE_NAME}-id`);
+  const sid = login.headers.get(`${NAMESPACE}-id`);
   const k = await generateDeviceKey(subtle);
   const jwk = await exportPublicJwk(subtle, k.publicKey);
-  const good = await signProof(subtle, k.privateKey, jwk, { jti: login.headers.get(`${PACKAGE_NAME}-challenge`), sid });
+  const good = await signProof(subtle, k.privateKey, jwk, { jti: login.headers.get(`${NAMESPACE}-challenge`), sid });
 
   const [h, , s] = good.split('.');
   const forgedPayload = Buffer.from(JSON.stringify({ jti: 'x', sid })).toString('base64url');
@@ -253,21 +252,16 @@ test('logout revokes the session and the device key can no longer refresh', asyn
 });
 
 test('dashboard stats count bindings, revocations and events', () => {
-  const s = manager.stats();
+  const s = kestrel.stats();
   assert.ok(s.bound.webcrypto >= 1);
   assert.ok(s.bound.dbsc >= 1);
   assert.ok(s.revoked >= 3);
   assert.ok(s.events.length > 0);
 });
 
-test('package.json and the shared name constant match', () => {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.name, PACKAGE_NAME);
-});
-
 test('sweep() keeps expired tokens for the configured time', () => {
   let time = 0;
-  const m = createSessionManager({ now: () => time, expiredTokenRetentionSec: 10 });
+  const m = createKestrel({ now: () => time, expiredTokenRetentionSec: 10 });
   m.store.putToken('t', { sessionId: 's', exp: 0 });
   time = 9_000;
   m.sweep();
@@ -279,7 +273,7 @@ test('sweep() keeps expired tokens for the configured time', () => {
 
 test('stats() returns at most maxRecentEvents events', () => {
   for (const max of [0, 2]) {
-    const m = createSessionManager({ maxRecentEvents: max, bindGraceSec: 0, now: () => clock });
+    const m = createKestrel({ maxRecentEvents: max, bindGraceSec: 0, now: () => clock });
     const headers = {};
     const res = { append: (k, v) => { headers[k] = v; }, set() {} };
     const cookies = [1, 2, 3].map(() => {

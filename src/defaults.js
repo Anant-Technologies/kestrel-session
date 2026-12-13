@@ -1,6 +1,6 @@
 // Every tunable number on the server side, in one place.
 
-/** Settings you can override through createSessionManager(opts). */
+/** Settings you can override through createKestrel(opts). */
 export const DEFAULTS = Object.freeze({
   cookieTtlSec: 5 * 60,
   challengeTtlSec: 60,

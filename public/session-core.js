@@ -2,7 +2,7 @@
 // Works anywhere WebCrypto exists: browsers, Node 20+, Deno, workers.
 // Produces compact ES256 JWS tokens whose header carries the public JWK.
 
-import { PACKAGE_NAME } from './package-name.js';
+import { NAMESPACE } from './namespace.js';
 
 const enc = new TextEncoder();
 
@@ -37,10 +37,10 @@ export async function exportPublicJwk(subtle, publicKey) {
  * @param {CryptoKey} privateKey Device private key.
  * @param {JsonWebKey} publicJwk Matching public key, sent in the token header.
  * @param {object} payload Token claims, e.g. the challenge as `jti`.
- * @param {string} [typ] 'dbsc+jwt' for the DBSC envelope, `<package-name>+jwt` for the fallback.
+ * @param {string} [typ] 'dbsc+jwt' for the DBSC envelope, `<namespace>+jwt` for the fallback.
  * @returns {Promise<string>} Compact ES256 JWS.
  */
-export async function signProof(subtle, privateKey, publicJwk, payload, typ = `${PACKAGE_NAME}+jwt`) {
+export async function signProof(subtle, privateKey, publicJwk, payload, typ = `${NAMESPACE}+jwt`) {
   const header = { alg: 'ES256', typ, jwk: publicJwk };
   const signingInput = `${b64urlJson(header)}.${b64urlJson(payload)}`;
   const sig = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, enc.encode(signingInput));
