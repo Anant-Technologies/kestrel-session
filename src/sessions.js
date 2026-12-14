@@ -24,6 +24,13 @@ const FALLBACK_TYP = `${NAMESPACE}+jwt`;
 const ACTION_TYP = `${NAMESPACE}-action+jwt`;
 const LOGOUT_TYP = `${NAMESPACE}-logout+jwt`;
 const RATE_WINDOW_MS = 60_000;
+const METHOD_OF = { [DBSC_TYP]: 'dbsc', [FALLBACK_TYP]: 'webcrypto' };
+// What each challenge was issued for. It can be redeemed for nothing else.
+const PURPOSE = {
+  bind: { [DBSC_TYP]: 'dbsc-start', [FALLBACK_TYP]: 'register' },
+  refresh: { [DBSC_TYP]: 'dbsc-refresh', [FALLBACK_TYP]: 'refresh' },
+};
+const NO_HOOKS = { state: {}, data: {}, response: {}, reject: null };
 
 /** The store only ever sees hashes, so a leaked database holds no usable cookie. */
 const digest = (secret) => createHash('sha256').update(secret).digest('base64url');
@@ -126,6 +133,10 @@ export function createKestrel(opts = {}) {
   }
 
   const locked = (sessionId, fn) => (sessionId ? store.withSession(sessionId, fn) : fn());
+  /** For ids taken from a request body or header: a made-up id costs one read, not a lock. */
+  const lockedExisting = async (sessionId, fn) => (
+    sessionId && await store.getSession(sessionId) ? store.withSession(sessionId, fn) : fn()
+  );
 
   async function issueToken(session, res) {
     const now = cfg.now();
@@ -143,16 +154,34 @@ export function createKestrel(opts = {}) {
     return { token, exp };
   }
 
-  async function newChallenge(session, ext) {
+  async function newChallenge(session, purpose, ext) {
     const c = newId(CHALLENGE_BYTES);
-    await store.putChallenge(digest(c), { sessionId: session.id, exp: cfg.now() + cfg.challengeTtlSec * 1000, ext });
+    await store.putChallenge(digest(c), { sessionId: session.id, purpose, exp: cfg.now() + cfg.challengeTtlSec * 1000, ext });
     return c;
   }
 
-  /** Returns the stored record when the challenge is valid for this session, else null. */
-  async function consumeChallenge(session, c) {
-    const rec = typeof c === 'string' ? await store.takeChallenge(digest(c)) : null;
-    return rec && rec.sessionId === session.id && rec.exp > cfg.now() ? rec : null;
+  /**
+   * Returns the stored record when the challenge is valid for this session and
+   * purpose, else null. Another session's challenge is left in place.
+   */
+  async function consumeChallenge(session, c, purpose) {
+    const rec = typeof c === 'string' ? await store.takeChallenge(digest(c), session.id) : null;
+    return rec && rec.sessionId === session.id && rec.purpose === purpose && rec.exp > cfg.now() ? rec : null;
+  }
+
+  // Chrome resends the same DBSC refresh proof when a reply is lost. One resend,
+  // from the same address and within the rotation grace time, is answered again.
+  const retryKey = (proof) => digest(`retry:${proof}`);
+
+  async function allowRetry(session, proof, req) {
+    if (!cfg.rotationGraceSec) return;
+    const exp = cfg.now() + cfg.rotationGraceSec * 1000;
+    await store.putChallenge(retryKey(proof), { sessionId: session.id, purpose: 'retry', exp, ip: req.ip });
+  }
+
+  async function isRetry(session, proof, req) {
+    const rec = await store.takeChallenge(retryKey(proof), session.id);
+    return !!rec && rec.sessionId === session.id && rec.purpose === 'retry' && rec.exp > cfg.now() && rec.ip === req.ip;
   }
 
   // ---------- extensions ----------
@@ -287,12 +316,12 @@ export function createKestrel(opts = {}) {
       flaggedUnbound: false,
     });
     await issueToken(session, res);
-    const c = await newChallenge(session);
+    const c = await newChallenge(session, PURPOSE.bind[DBSC_TYP]);
     // Chrome with DBSC picks this up and registers a TPM-backed key automatically.
     res.set('Secure-Session-Registration', `(ES256);path="${cfg.basePath}/dbsc/start";challenge="${c}"`);
     // The fallback client binds with these. They are given out only here, in the
     // login response, so holding the cookie is not enough to register a key.
-    const challenge = await newChallenge(session);
+    const challenge = await newChallenge(session, PURPOSE.bind[FALLBACK_TYP]);
     res.set(`${NAMESPACE}-Challenge`, challenge);
     res.set(`${NAMESPACE}-Id`, session.id);
     return { ...session, registration: { sid: session.id, challenge } };
@@ -314,19 +343,20 @@ export function createKestrel(opts = {}) {
     } catch (e) {
       return { status: 400, error: e.message };
     }
-    const challenge = await consumeChallenge(session, verified.payload.jti);
+    const challenge = await consumeChallenge(session, verified.payload.jti, PURPOSE.bind[typ]);
     if (!challenge) return { status: 401, error: 'stale_challenge' };
-    const method = typ === DBSC_TYP ? 'dbsc' : 'webcrypto';
-    // Chrome decides what a DBSC proof contains, so extensions cover the fallback only.
-    let response;
-    if (method === 'webcrypto') {
-      const hooks = await runHooks('onBind', { ...session, method }, req, verified.payload.ext);
-      if (hooks.reject) return settle(session, hooks);
-      if (some(hooks.state)) session.ext = { ...session.ext, ...hooks.state };
-      response = some(hooks.response);
-    }
-    session.jwk = verified.jwk;
-    session.jkt = jwkThumbprint(verified.jwk);
+    const method = METHOD_OF[typ];
+    // Nothing proves a "dbsc" key is held in hardware, so onBind runs for both
+    // kinds. Only the fallback's proof carries claims and can take a reply.
+    const claims = method === 'webcrypto' ? verified.payload.ext : undefined;
+    const hooks = await runHooks('onBind', { ...session, method }, req, claims);
+    if (hooks.reject) return settle(session, hooks);
+    if (some(hooks.state)) session.ext = { ...session.ext, ...hooks.state };
+    const response = method === 'webcrypto' ? some(hooks.response) : undefined;
+    // Keep the public parts only, whatever else the client put in its key.
+    const { kty, crv, x, y } = verified.jwk;
+    session.jwk = { kty, crv, x, y };
+    session.jkt = jwkThumbprint(session.jwk);
     session.method = method;
     await store.saveSession(session);
     return { status: 200, ext: response };
@@ -336,6 +366,7 @@ export function createKestrel(opts = {}) {
     const err = sessionUsable(session);
     if (err) return { status: 401, error: err };
     if (!session.jwk) return { status: 401, error: 'not_bound' };
+    if (session.method !== METHOD_OF[typ]) return { status: 401, error: 'wrong_method' };
     let verified;
     try {
       verified = verifyProof(proof, { expectedJwk: session.jwk, expectedTyp: typ });
@@ -346,14 +377,32 @@ export function createKestrel(opts = {}) {
       }
       return { status: 400, error: e.message };
     }
-    const challenge = await consumeChallenge(session, verified.payload.jti);
+    const challenge = await consumeChallenge(session, verified.payload.jti, PURPOSE.refresh[typ]);
     if (!challenge) {
+      if (typ === DBSC_TYP && await isRetry(session, proof, req)) return { status: 200 };
       await risk(session, 'challenge_replay', 'alert', { ip: req.ip });
       return { status: 401, error: 'stale_challenge' };
     }
-    if (session.method !== 'webcrypto') return { status: 200 };
+    if (session.method !== 'webcrypto') {
+      await allowRetry(session, proof, req);
+      return { status: 200 };
+    }
     const hooks = await runHooks('onRefresh', session, req, verified.payload.ext, challenge.ext);
     return (await settle(session, hooks)) ?? { status: 200, ext: some(hooks.response) };
+  }
+
+  /** End the session if the signed logout is good. Returns an error word, or null. */
+  async function signedLogout(session, proof) {
+    if (!session.jwk) return 'not_bound';
+    let verified;
+    try {
+      verified = verifyProof(proof, { expectedJwk: session.jwk, expectedTyp: LOGOUT_TYP });
+    } catch {
+      return 'proof_invalid';
+    }
+    if (!(await consumeChallenge(session, verified.payload.jti, PURPOSE.refresh[FALLBACK_TYP]))) return 'stale_challenge';
+    await revokeLocked(session, 'logout');
+    return null;
   }
 
   // ---------- routes ----------
@@ -379,13 +428,15 @@ export function createKestrel(opts = {}) {
   router.post('/dbsc/refresh', wrap(async (req, res) => {
     // Chrome sends Sec-Secure-Session-Id. It may arrive as a quoted string, so strip quotes.
     const sid = (req.get('Sec-Secure-Session-Id') ?? '').replace(/^"(.*)"$/, '$1');
-    await locked(sid, async () => {
+    await lockedExisting(sid, async () => {
       const session = await store.getSession(sid);
       const proof = req.get('Secure-Session-Response');
       if (!proof) {
-        const err = sessionUsable(session) ?? (session.jwk ? null : 'not_bound');
+        const err = sessionUsable(session)
+          ?? (session.jwk ? null : 'not_bound')
+          ?? (session.method === 'dbsc' ? null : 'wrong_method');
         if (err) return res.status(401).json({ error: err });
-        const c = await newChallenge(session);
+        const c = await newChallenge(session, PURPOSE.refresh[DBSC_TYP]);
         res.set('Secure-Session-Challenge', `"${c}";id="${session.id}"`);
         return res.status(403).end();
       }
@@ -424,19 +475,25 @@ export function createKestrel(opts = {}) {
   // Fallback refresh: no proof -> challenge; with proof -> fresh cookie.
   router.post('/refresh', wrap(async (req, res) => {
     const sid = typeof req.body?.sid === 'string' ? req.body.sid : '';
-    await locked(sid, async () => {
+    await lockedExisting(sid, async () => {
       const session = await store.getSession(sid);
       if (!req.body?.proof) {
         // Nothing to renew without a key, so issue no challenge.
-        const err = sessionUsable(session) ?? (session.jwk ? null : 'not_bound');
+        const err = sessionUsable(session)
+          ?? (session.jwk ? null : 'not_bound')
+          ?? (session.method === 'webcrypto' ? null : 'wrong_method');
         if (err) return res.status(401).json({ error: err });
-        // These claims are not signed yet; the proof that follows is.
-        const hooks = session.method === 'webcrypto'
-          ? await runHooks('onChallenge', session, req, req.body?.ext)
-          : { state: {}, data: {}, response: {}, reject: null };
-        const rejected = await settle(session, hooks);
-        if (rejected) return res.status(rejected.status).json({ error: rejected.error });
-        const challenge = await newChallenge(session, some(hooks.data));
+        // Nothing here is signed, and a session id is enough to get this far. So
+        // onChallenge can refuse this one request but cannot change the session.
+        const hooks = extensions.length
+          ? await runHooks('onChallenge', { ...session, ext: structuredClone(session.ext) }, req, req.body?.ext)
+          : NO_HOOKS;
+        if (hooks.reject) {
+          const { type, error = 'rejected', action } = hooks.reject;
+          if (action) await risk(session, type, 'alert', { ip: req.ip });
+          return res.status(401).json({ error });
+        }
+        const challenge = await newChallenge(session, PURPOSE.refresh[FALLBACK_TYP], some(hooks.data));
         return res.status(401).json({ error: 'proof_required', challenge, ext: some(hooks.response) });
       }
       const result = await refresh(session, req.body.proof, FALLBACK_TYP, req);
@@ -446,29 +503,38 @@ export function createKestrel(opts = {}) {
     });
   }));
 
+  // Answers ok only when nothing is left of the session the caller named.
   router.post('/logout', wrap(async (req, res) => {
     // A signed request ends the session even when the cookie has already expired.
     const sid = typeof req.body?.sid === 'string' ? req.body.sid : '';
+    let revoked = false;
+    let failure = null;
     if (sid && req.body.proof) {
-      await locked(sid, async () => {
+      await lockedExisting(sid, async () => {
         const session = await store.getSession(sid);
-        if (!session?.jwk || session.revoked) return;
-        let verified;
-        try {
-          verified = verifyProof(req.body.proof, { expectedJwk: session.jwk, expectedTyp: LOGOUT_TYP });
-        } catch {
-          return;
-        }
-        if (await consumeChallenge(session, verified.payload.jti)) await revokeLocked(session, 'logout');
+        if (sessionUsable(session)) return; // already over
+        failure = await signedLogout(session, req.body.proof);
+        if (!failure) revoked = true;
+        else await risk(session, 'logout_rejected', 'alert', { ip: req.ip });
       });
     }
     await withCookieSession(req, async (found) => {
       // Only a current cookie may end the session.
-      if (!(await staleCookie(req, found))) await revokeLocked(found.session, 'logout');
+      if (await staleCookie(req, found) || found.session.revoked) return;
+      await revokeLocked(found.session, 'logout');
+      revoked = true;
+      if (found.session.id === sid) failure = null;
     });
     res.append('Set-Cookie', `${cfg.cookieName}=; Max-Age=0; ${cookieAttrs()}`);
-    res.json({ ok: true });
+    if (failure) return res.status(401).json({ ok: false, revoked, error: failure });
+    res.json({ ok: true, revoked });
   }));
+
+  // A busy or lost session lock is temporary: ask the client to try again.
+  router.use((err, req, res, next) => {
+    if (err.status !== 503 || res.headersSent) return next(err);
+    res.status(503).json({ error: 'busy' });
+  });
 
   // ---------- guard for your own routes ----------
 
@@ -538,12 +604,13 @@ export function createKestrel(opts = {}) {
       if (e.message === 'key_mismatch') await risk(session, 'action_key_mismatch', cfg.keyMismatchAction, { ip: req.ip });
       return 'proof_invalid';
     }
-    if (!(await consumeChallenge(session, verified.payload.jti))) {
+    const { htm, htu } = verified.payload;
+    if (htm !== req.method || htu !== req.originalUrl) return 'proof_invalid';
+    if (!(await consumeChallenge(session, verified.payload.jti, PURPOSE.refresh[FALLBACK_TYP]))) {
       await risk(session, 'challenge_replay', 'alert', { ip: req.ip });
       return 'stale_challenge';
     }
-    const { htm, htu } = verified.payload;
-    return htm === req.method && htu === req.originalUrl ? null : 'proof_invalid';
+    return null;
   }
 
   const proofGuard = wrap(async (req, res, next) => {

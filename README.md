@@ -76,6 +76,7 @@ All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 - The session-client.js key is software-held in IndexedDB. It stops cookie-only theft, but malware that copies the whole browser profile may copy it too. DBSC and mobile hardware keys are the strong tier.
 - Like DBSC, this does not stop malware acting live on the user's device.
 - A wrong-key renewal is refused and reported, not revoked. Set `keyMismatchAction: 'revoke'` to end the session instead; then anyone holding a session id can log that user out.
+- `boundWith: 'dbsc'` says how a key was registered. It does not prove the key is in hardware.
 - `requireProof` protects sensitive actions on the fallback path only. It signs the method and URL, not the body.
 
 ## Before production

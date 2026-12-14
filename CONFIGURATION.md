@@ -64,6 +64,7 @@ ignored.
 | `unbound_session` | No key registered in time | `alert` |
 | `late_bind` | A key was offered after the 60 seconds | `alert` |
 | `action_key_mismatch` | A signed action used the wrong key | your `keyMismatchAction` |
+| `logout_rejected` | A signed logout failed, so the session is still live | `alert` |
 | `network_change` | New IP address | `alert` |
 
 Each event also has `userId`, `sessionId`, `at` (time) and `detail` (such as the
@@ -83,6 +84,12 @@ The signature covers the method and URL, not the body. Chrome DBSC sessions
 cannot sign from the page, so they get `reauth_required`: ask the user to log in
 again (password or passkey).
 
+## Logging out
+
+`await kestrelClient.logout()` deletes the device key only after the server
+confirms the session is over. Otherwise it throws `logout_failed`: tell the user
+and let them try again.
+
 ## Rate limit
 
 Each address may call `/kestrel/*` 300 times a minute (`rateLimitPerMin`, `0`
@@ -93,7 +100,12 @@ app.post('/login', kestrel.rateLimit, yourAuth, handler);
 ```
 
 The count is kept in each server process. Behind a proxy, set Express
-`trust proxy`, or every user shares one address.
+`trust proxy` to that proxy, or every user shares one address. Without a proxy,
+leave it unset: otherwise a client can fake its address with `X-Forwarded-For`.
+In the demo, `TRUST_PROXY=loopback npm start` sets it.
+
+The in-memory store keeps at most 100,000 unanswered challenges
+(`new MemoryStore({ maxChallenges })`) and drops the oldest beyond that.
 
 ## Trying settings in the demo
 
@@ -149,6 +161,9 @@ Each request that changes a session holds one pool connection while it does so.
 PgBouncer must not be in transaction mode, because the lock belongs to a
 connection.
 
+A busy or lost session lock answers `503`. `RedisStore` needs a single primary,
+not Redis Cluster.
+
 Redis (6.2 or later), with `npm install redis`:
 
 ```js
@@ -166,7 +181,8 @@ Nothing is removed until you call `kestrel.sweep()`, for example once a minute.
 It drops expired cookies and challenges, and sessions that are revoked, too old,
 or never registered a key.
 
-- `takeChallenge(c)` must read and delete in one step.
+- `takeChallenge(c, sessionId)` must read and delete in one step, and only if
+  the challenge belongs to that session.
 - `withSession(id, fn)` must stop any other change to that session, on any
   server, until `fn` finishes. The in-memory lock covers one process only.
 
@@ -189,10 +205,19 @@ It may return:
 - `response`: sent back to the browser
 - `reject: { error, action }`: refuse, with `action` `'alert'` or `'revoke'`
 
-Claims are signed in `onBind` and `onRefresh`, but not yet in `onChallenge`.
+Claims are signed in `onBind` and `onRefresh`, but not in `onChallenge`, which
+anyone holding a session id can trigger. So `onChallenge` cannot change the
+session: its `state` is ignored, and its `reject` refuses that one request
+without revoking.
 
-Hooks run only for the WebCrypto fallback, not for Chrome DBSC. Do not call
-`kestrel.revoke` inside a hook; return `reject` instead.
+`onBind` runs for both kinds of key. Check `session.method`: a `'dbsc'` key
+carries no claims, gets no `response`, and runs no later hooks. **The label does
+not prove the key is in hardware**, because DBSC gives no proof of that. Someone
+who can read the login response can register an ordinary key as `dbsc`. If your
+checks must cover every session, reject `dbsc` in `onBind`; the browser then
+falls back to WebCrypto.
+
+Do not call `kestrel.revoke` inside a hook; return `reject` instead.
 
 In the browser, add the matching part before `afterLogin()`:
 

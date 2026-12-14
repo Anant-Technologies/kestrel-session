@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createKestrel, NAMESPACE, RedisStore } from '../src/index.js';
-import { EXTEND, RELEASE } from '../src/redis-store.js';
+import { EXTEND, FENCED_SET, RELEASE } from '../src/redis-store.js';
 import { generateDeviceKey, exportPublicJwk, signProof } from '../public/session-core.js';
 
 const { subtle } = globalThis.crypto;
@@ -132,8 +132,9 @@ function fakeRedis() {
     async sRem(key, m) { members(key).delete(m); },
     async sMembers(key) { return [...members(key)]; },
     async pExpire(key, ms) { if (live(key)) live(key).until = Date.now() + ms; },
-    async eval(script, { keys: [key], arguments: [owner, ms] }) {
+    async eval(script, { keys: [key, target], arguments: [owner, ms, px] }) {
       if (live(key)?.value !== owner) return 0;
+      if (script === FENCED_SET) data.set(target, { value: ms, until: Date.now() + Number(px) });
       if (script === RELEASE) data.delete(key);
       else if (script === EXTEND) live(key).until = Date.now() + Number(ms);
       return 1;
