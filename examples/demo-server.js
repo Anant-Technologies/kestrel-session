@@ -14,7 +14,9 @@ import { storeFromEnv } from './store-from-env.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.set('trust proxy', 'loopback');
+// Set only behind a proxy (TRUST_PROXY=loopback). Without one, clients could fake
+// their address with X-Forwarded-For and get round the rate limit.
+if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY);
 
 const kestrel = createKestrel({
   store: await storeFromEnv(), // REDIS_URL or DATABASE_URL; otherwise in memory
@@ -72,9 +74,10 @@ app.get('/', (req, res) => res.sendFile(path.join(here, 'index.html')));
 // Reply to errors without stack traces or file paths.
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
-  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
-  if (status === 500) console.error(err);
-  res.status(status).json({ error: status === 500 ? 'server_error' : 'bad_request' });
+  const status = (err.status >= 400 && err.status < 500) || err.status === 503 ? err.status : 500;
+  if (status >= 500) console.error(err);
+  const error = { 500: 'server_error', 503: 'busy' }[status] ?? 'bad_request';
+  res.status(status).json({ error });
 });
 
 setInterval(() => kestrel.sweep().catch(console.error), 60_000).unref();

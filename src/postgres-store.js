@@ -70,7 +70,8 @@ export class PostgresStore {
     let broken;
     try {
       await client.query("SELECT set_config('lock_timeout', $1, false)", [String(this.lockWaitMs)]);
-      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [id]);
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [id])
+        .catch((e) => { throw e.code === '55P03' ? Object.assign(e, { status: 503 }) : e; });
       try {
         return await this.held.run(client, fn);
       } finally {
@@ -136,8 +137,11 @@ export class PostgresStore {
   // challenges: single use, read and deleted in one statement
   putChallenge(c, rec) { return this.upsert(this.challenges, c, rec, rec.exp); }
 
-  async takeChallenge(c) {
-    const rows = await this.query(`DELETE FROM ${this.challenges} WHERE id = $1 RETURNING data`, [c]);
+  async takeChallenge(c, sessionId) {
+    const rows = await this.query(
+      `DELETE FROM ${this.challenges} WHERE id = $1 AND ($2::text IS NULL OR data->>'sessionId' = $2) RETURNING data`,
+      [c, sessionId ?? null],
+    );
     return rows[0]?.data ?? null;
   }
 

@@ -76,6 +76,19 @@ test('returns the original 401 when the server refuses to renew', async () => {
   assert.equal((await res.json()).error, 'no_session');
 });
 
+test('logout keeps the device key until the server confirms', async (t) => {
+  const stub = globalThis.fetch;
+  t.after(() => { globalThis.fetch = stub; });
+  let answer = reply(401, { ok: false, revoked: false, error: 'stale_challenge' });
+  globalThis.fetch = async (url, init) => (url === `/${NAMESPACE}/logout` ? answer.clone() : stub(url, init));
+  await assert.rejects(kestrelClient.logout(), /logout_failed/);
+  assert.equal(saved.sid, 's1');
+
+  answer = reply(200, { ok: true, revoked: true });
+  assert.deepEqual(await kestrelClient.logout(), { revoked: true });
+  assert.equal(saved, null);
+});
+
 // Keep last: use() registers the extension for the rest of this file.
 test('a client extension signs its saved state and stores the reply', async () => {
   const sent = [];

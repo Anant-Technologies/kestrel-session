@@ -63,16 +63,16 @@ async function nextState(data = {}, state = {}) {
   return out;
 }
 
-/** Fetch a challenge and sign it for one purpose. Null when the server refuses. */
+/** Fetch a challenge and sign it for one purpose. Gives { proof }, or { error } when refused. */
 async function signedRequest(saved, typ, claims = {}) {
   const r = await fetch(`${BASE}/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sid: saved.sid, ext: await claimsFor(saved.ext) }),
   });
-  const { challenge } = await r.json();
-  if (!challenge) return null;
-  return signProof(subtle, saved.keys.privateKey, saved.jwk, { jti: challenge, sid: saved.sid, ...claims }, typ);
+  const { challenge, error } = await r.json();
+  if (!challenge) return { error };
+  return { proof: await signProof(subtle, saved.keys.privateKey, saved.jwk, { jti: challenge, sid: saved.sid, ...claims }, typ) };
 }
 
 async function refresh() {
@@ -162,7 +162,7 @@ export const kestrelClient = {
     const url = new URL(input, globalThis.location?.href ?? 'http://localhost/');
     const headers = new Headers(init.headers);
     if (saved) {
-      const proof = await signedRequest(saved, `${NAMESPACE}-action+jwt`, {
+      const { proof } = await signedRequest(saved, `${NAMESPACE}-action+jwt`, {
         htm: (init.method ?? 'GET').toUpperCase(),
         htu: url.pathname + url.search,
       });
@@ -171,18 +171,30 @@ export const kestrelClient = {
     return this.fetch(input, { ...init, headers });
   },
 
+  /**
+   * End the session. The device key is deleted only once the server confirms
+   * the session is over. Otherwise this throws 'logout_failed': try again.
+   */
   async logout() {
-    // Signing the logout ends the server session even if the cookie has expired.
     const saved = await idbGet('device');
-    let body;
-    if (saved) {
-      const proof = await signedRequest(saved, `${NAMESPACE}-logout+jwt`).catch(() => null);
-      if (proof) body = JSON.stringify({ sid: saved.sid, proof });
-    }
-    await fetch(`${BASE}/logout`, {
-      method: 'POST',
-      ...(body && { headers: { 'Content-Type': 'application/json' }, body }),
-    });
+    const attempt = async () => {
+      // Signing the logout ends the server session even if the cookie has expired.
+      const { proof, error } = saved
+        ? await signedRequest(saved, `${NAMESPACE}-logout+jwt`).catch(() => ({}))
+        : {};
+      const r = await fetch(`${BASE}/logout`, {
+        method: 'POST',
+        ...(proof && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: saved.sid, proof }) }),
+      });
+      const reply = await r.json().catch(() => ({}));
+      const gone = ['unknown_session', 'revoked', 'session_too_old'].includes(error);
+      const revoked = !!reply.revoked || gone;
+      return { done: r.ok && (!saved || !!proof || revoked), revoked };
+    };
+    let result = await attempt();
+    if (!result.done) result = await attempt(); // a challenge can go stale
+    if (!result.done) throw new Error('logout_failed');
     await idbPut('device', null);
+    return { revoked: result.revoked };
   },
 };

@@ -29,7 +29,9 @@
       try { out({ status: 'bound', ...(await kestrelClient.afterLogin({ response: r })) }); } catch (err) { out({ error: err.message }); }
     };
     document.getElementById('me').onclick = async () => out(await (await kestrelClient.fetch('/api/me')).json());
-    document.getElementById('logout').onclick = async () => { await kestrelClient.logout(); out({ status: 'logged out' }); };
+    document.getElementById('logout').onclick = async () => {
+      try { await kestrelClient.logout(); out({ status: 'logged out' }); } catch (err) { out({ error: err.message }); }
+    };
   </script>
 </body>
 </html>

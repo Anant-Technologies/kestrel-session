@@ -2,7 +2,8 @@
 //   import { createClient } from 'redis';
 //   const client = await createClient({ url: process.env.REDIS_URL }).connect();
 //   createKestrel({ store: new RedisStore(client) });
-// Redis expires the records itself.
+// Redis expires the records itself. Needs a single primary, not Redis Cluster.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { DEFAULTS } from './defaults.js';
 import { sessionExpiry } from './session-expiry.js';
@@ -11,6 +12,10 @@ import { sessionExpiry } from './session-expiry.js';
 export const RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
 export const EXTEND = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0";
 
+// Write only while this caller still owns the lock.
+export const FENCED_SET = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('set', KEYS[2], ARGV[2], 'PX', ARGV[3]) return 1 end return 0";
+
+const unavailable = (message) => Object.assign(new Error(message), { status: 503 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class RedisStore {
@@ -23,6 +28,7 @@ export class RedisStore {
     now = () => Date.now(),
   } = {}) {
     Object.assign(this, { client, prefix, retentionMs, maxAgeMs, lockMs, lockWaitMs, now });
+    this.held = new AsyncLocalStorage(); // the lock this caller holds
   }
 
   key(kind, id = '') { return `${this.prefix}${kind}:${id}`; }
@@ -34,7 +40,15 @@ export class RedisStore {
   }
 
   async write(key, value, until) {
-    await this.client.set(key, JSON.stringify(value), { PX: this.ttl(until) });
+    const lock = this.held.getStore();
+    const data = JSON.stringify(value);
+    if (!lock) {
+      await this.client.set(key, data, { PX: this.ttl(until) });
+      return;
+    }
+    // A blocked process can lose its lock. Its late writes must not land.
+    const written = await this.client.eval(FENCED_SET, { keys: [lock.key, key], arguments: [lock.owner, data, String(this.ttl(until))] });
+    if (!written) throw unavailable('session_lock_lost');
   }
 
   /** One change at a time per session, across every server using this Redis. */
@@ -43,14 +57,14 @@ export class RedisStore {
     const owner = randomBytes(16).toString('hex');
     const deadline = Date.now() + this.lockWaitMs;
     while (!(await this.client.set(key, owner, { NX: true, PX: this.lockMs }))) {
-      if (Date.now() > deadline) throw new Error('session_lock_timeout');
+      if (Date.now() > deadline) throw unavailable('session_lock_timeout');
       await sleep(5 + Math.random() * 20);
     }
     const renew = setInterval(() => {
       this.client.eval(EXTEND, { keys: [key], arguments: [owner, String(this.lockMs)] }).catch(() => {});
     }, this.lockMs / 3);
     try {
-      return await fn();
+      return await this.held.run({ key, owner }, fn);
     } finally {
       clearInterval(renew);
       await this.client.eval(RELEASE, { keys: [key], arguments: [owner] });
@@ -106,8 +120,11 @@ export class RedisStore {
   // challenges: single use
   async putChallenge(c, rec) { await this.write(this.key('challenge', c), rec, rec.exp); }
 
-  async takeChallenge(c) {
-    const raw = await this.client.getDel(this.key('challenge', c));
+  async takeChallenge(c, sessionId) {
+    const key = this.key('challenge', c);
+    // A challenge never changes owner, so looking first is safe.
+    if (sessionId !== undefined && (await this.read(key))?.sessionId !== sessionId) return null;
+    const raw = await this.client.getDel(key);
     return raw ? JSON.parse(raw) : null;
   }
 

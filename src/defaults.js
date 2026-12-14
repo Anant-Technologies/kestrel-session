@@ -24,3 +24,6 @@ export const CHOICES = Object.freeze({
 export const REQUEST_BODY_LIMIT = '16kb';
 export const CHALLENGE_BYTES = 24;
 export const ID_BYTES = 32;
+
+// Most unanswered challenges the in-memory store keeps.
+export const MAX_CHALLENGES = 100_000;
