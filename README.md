@@ -1,10 +1,10 @@
 # kestrel-session
 
-Device-bound sessions for Express, so that a copied session cookie soon stops working.
+Device-bound sessions for Node web apps, so that a copied session cookie soon stops working.
 
 > **Status:** a working prototype. It has not had an external security review.
 >
-> **Works with:** Express 4 on Node 20 or newer, with any front-end framework. Express 5 has not been tested. Other server frameworks and languages are not supported.
+> **Works with:** Express 4, NestJS 12 (on its Express adapter) and Fastify 5 (with a [small adapter](examples/minimal-fastify/README.md)), on Node 20 or newer, with any front-end framework. A plain Express 5 app has not been tested. Next.js and servers in other languages are not supported.
 
 ## The problem
 
@@ -77,7 +77,7 @@ const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it h
 
 Cookies are marked `Secure` by default, so serve your app over HTTPS.
 
-Already using Passport? Follow [the Passport example](examples/minimal-passport/README.md): its own login cookie needs guarding too.
+Using something else? See the examples for [Passport](examples/minimal-passport/README.md) (its own login cookie needs guarding too), [NestJS](examples/minimal-nestjs/README.md) and [Fastify](examples/minimal-fastify/README.md).
 
 ## How it works
 
@@ -149,7 +149,7 @@ The tests run over real HTTP with real ES256 signatures, covering cookie theft, 
 ```
 src/        server library: sessions, proof checks and stores
 public/     browser script
-examples/   minimal-express, minimal-passport and visual-demo
+examples/   minimal apps for Express, Passport, NestJS and Fastify, and visual-demo
 test/       automated tests
 ```
 

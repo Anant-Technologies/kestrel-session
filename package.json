@@ -9,6 +9,8 @@
     "start:https": "node examples/visual-demo/demo-server.js --https",
     "start:minimal-express": "node examples/minimal-express/server.js",
     "start:minimal-passport": "node examples/minimal-passport/server.js",
+    "start:minimal-nestjs": "tsc -p examples/minimal-nestjs && node examples/minimal-nestjs/dist/main.js",
+    "start:minimal-fastify": "node examples/minimal-fastify/server.js",
     "cert": "node -e \"fs.mkdirSync('certs',{recursive:true})\" && mkcert -key-file certs/localhost-key.pem -cert-file certs/localhost.pem localhost 127.0.0.1 ::1",
     "test": "node --test test/*.test.js"
   },
@@ -21,8 +23,17 @@
     "node": ">=20"
   },
   "devDependencies": {
+    "@fastify/express": "^4.0.14",
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-express": "^12.6.3",
+    "@types/node": "^20.19.43",
     "express-session": "^1.19.0",
+    "fastify": "^5.12.9",
     "passport": "^0.7.0",
-    "passport-local": "^1.0.0"
+    "passport-local": "^1.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typescript": "^5.9.3"
   }
 }
