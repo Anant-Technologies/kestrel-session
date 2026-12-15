@@ -17,7 +17,8 @@ import { createThiefDemo } from './demo-thief.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 // 'trust proxy' is deliberately left unset: without a proxy, it would let clients
-// fake their address with X-Forwarded-For and get round the rate limit.
+// fake their address with X-Forwarded-For and get round the rate limit. Behind a
+// proxy, see "Running behind a proxy" in CONFIGURATION.md.
 
 // The thief calls this app over a private loopback listener, so it works the same
 // with HTTPS or behind a hosting service.

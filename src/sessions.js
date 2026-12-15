@@ -181,6 +181,8 @@ export function createKestrel(opts = {}) {
 
   async function isRetry(session, proof, req) {
     const rec = await store.takeChallenge(retryKey(proof), session.id);
+    // A replay from another address must not burn the resend the client needs.
+    if (rec && rec.ip !== req.ip && rec.exp > cfg.now()) await store.putChallenge(retryKey(proof), rec);
     return !!rec && rec.sessionId === session.id && rec.purpose === 'retry' && rec.exp > cfg.now() && rec.ip === req.ip;
   }
 
@@ -372,7 +374,11 @@ export function createKestrel(opts = {}) {
       verified = verifyProof(proof, { expectedJwk: session.jwk, expectedTyp: typ });
     } catch (e) {
       if (e.message === 'key_mismatch') {
-        await risk(session, 'refresh_key_mismatch', cfg.keyMismatchAction, { ip: req.ip });
+        // Anyone who knows the session id can send a wrong key. Act on it only when
+        // the request also carries one of this session's cookies.
+        const { rec } = await sessionFromCookie(req);
+        const action = rec?.sessionId === session.id ? cfg.keyMismatchAction : 'alert';
+        await risk(session, 'refresh_key_mismatch', action, { ip: req.ip });
         return { status: 401, error: 'key_mismatch' };
       }
       return { status: 400, error: e.message };

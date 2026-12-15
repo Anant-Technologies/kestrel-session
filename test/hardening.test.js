@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createKestrel, NAMESPACE, RedisStore } from '../src/index.js';
-import { EXTEND, FENCED_SET, RELEASE } from '../src/redis-store.js';
+import { EXTEND, FENCED_DEL, FENCED_GETDEL, FENCED_SET, RELEASE } from '../src/redis-store.js';
 import { generateDeviceKey, exportPublicJwk, signProof } from '../public/session-core.js';
 
 const { subtle } = globalThis.crypto;
@@ -133,10 +133,17 @@ function fakeRedis() {
     async sMembers(key) { return [...members(key)]; },
     async pExpire(key, ms) { if (live(key)) live(key).until = Date.now() + ms; },
     async eval(script, { keys: [key, target], arguments: [owner, ms, px] }) {
-      if (live(key)?.value !== owner) return 0;
+      if (live(key)?.value !== owner) {
+        // The fenced deletes answer -1, as a real server does, so a late
+        // delete is refused rather than landing on nothing at all.
+        if (script === FENCED_DEL || script === FENCED_GETDEL) return -1;
+        return 0;
+      }
       if (script === FENCED_SET) data.set(target, { value: ms, until: Date.now() + Number(px) });
       if (script === RELEASE) data.delete(key);
       else if (script === EXTEND) live(key).until = Date.now() + Number(ms);
+      if (script === FENCED_DEL) return data.delete(target) ? 1 : 0;
+      if (script === FENCED_GETDEL) { const found = live(target)?.value ?? null; data.delete(target); return found; }
       return 1;
     },
   };
