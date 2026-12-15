@@ -3,6 +3,8 @@
 Device-bound sessions for Express, so that a copied session cookie soon stops working.
 
 > **Status:** a working prototype. It has not had an external security review.
+>
+> **Works with:** Express 4 on Node 20 or newer, with any front-end framework. Express 5 has not been tested. Other server frameworks and languages are not supported.
 
 ## The problem
 
@@ -26,7 +28,7 @@ npm install
 npm start         # http://localhost:3000
 ```
 
-See [examples/README.md](examples/README.md).
+See [the visual demo guide](examples/visual-demo/README.md).
 
 ## Install
 
@@ -37,6 +39,8 @@ npm install https://github.com/Anant-Technologies/kestrel-session/releases/downl
 ```
 
 ## Add it to your app
+
+For a complete app you can run, see [examples/minimal-express](examples/minimal-express/README.md).
 
 On the server:
 
@@ -72,6 +76,8 @@ const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it h
 ```
 
 Cookies are marked `Secure` by default, so serve your app over HTTPS.
+
+Already using Passport? Follow [the Passport example](examples/minimal-passport/README.md): its own login cookie needs guarding too.
 
 ## How it works
 
@@ -143,7 +149,7 @@ The tests run over real HTTP with real ES256 signatures, covering cookie theft, 
 ```
 src/        server library: sessions, proof checks and stores
 public/     browser script
-examples/   stolen-cookie demo
+examples/   minimal-express, minimal-passport and visual-demo
 test/       automated tests
 ```
 

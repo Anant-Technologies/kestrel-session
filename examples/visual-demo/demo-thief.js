@@ -4,7 +4,7 @@
 
 import express from 'express';
 import { createHash, randomBytes, webcrypto } from 'node:crypto';
-import { generateDeviceKey, exportPublicJwk, signProof } from '../public/session-core.js';
+import { generateDeviceKey, exportPublicJwk, signProof } from '../../public/session-core.js';
 
 const VISITOR_COOKIE = 'demo_visitor';
 const KEEP_MS = 60 * 60 * 1000; // a visitor and their stolen copy are forgotten after this

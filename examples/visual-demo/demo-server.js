@@ -2,6 +2,7 @@
 //   npm install && npm start                ->  http://localhost:3000
 //   npm run cert && npm run start:https     ->  https://localhost:3443
 // The page walks a visitor through it, with a simulated thief (demo-thief.js).
+// To add the library to your own app, read ../minimal-express/server.js instead.
 // The cookie lasts 30 seconds here so nobody waits long (the library default is 300).
 // (Demo login accepts any username; plug in your real auth here.)
 
@@ -10,7 +11,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createKestrel, NAMESPACE } from '../src/index.js';
+import { createKestrel, NAMESPACE } from '../../src/index.js';
 import { storeFromEnv } from './store-from-env.js';
 import { createThiefDemo } from './demo-thief.js';
 
@@ -40,7 +41,7 @@ const kestrel = createKestrel({
 });
 
 app.use(kestrel.config.basePath, kestrel.router);
-app.use(express.static(path.join(here, '../public')));
+app.use(express.static(path.join(here, '../../public')));
 app.use(express.json());
 
 app.post('/login', kestrel.rateLimit, async (req, res, next) => {
@@ -118,7 +119,7 @@ const port = process.env.PORT ?? (useHttps ? 3443 : 3000);
 const ready = () => console.log(`${NAMESPACE} demo on ${useHttps ? 'https' : 'http'}://localhost:${port}`);
 
 if (useHttps) {
-  const certDir = process.env.CERT_DIR ?? path.join(here, '../certs');
+  const certDir = process.env.CERT_DIR ?? path.join(here, '../../certs');
   let tls;
   try {
     tls = {

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Passport with kestrel-session</title>
+</head>
+<body>
+  <h1>Passport with kestrel-session</h1>
+  <form id="login">
+    <input name="username" placeholder="Name" aria-label="Name" required>
+    <input name="password" type="password" placeholder="Any password" aria-label="Password" required>
+    <button>Sign in</button>
+  </form>
+  <p><button id="me">Call /api/me</button> <button id="logout">Sign out</button></p>
+  <pre id="out" role="status">Not signed in.</pre>
+
+  <script type="module">
+    import { kestrelClient } from '/session-client.js';
+
+    const out = document.getElementById('out');
+    const say = (text) => { out.textContent = text; };
+
+    document.getElementById('login').onsubmit = async (e) => {
+      e.preventDefault();
+      const body = JSON.stringify(Object.fromEntries(new FormData(e.target)));
+      const response = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (!response.ok) return say(`Sign-in failed (${response.status}).`);
+      say('Signed in. Creating the device key...');
+      await kestrelClient.afterLogin({ response });
+      say('Signed in, and the device key is registered.');
+    };
+
+    document.getElementById('me').onclick = async () => {
+      const r = await kestrelClient.fetch('/api/me');
+      say(`${r.status} ${await r.text()}`);
+    };
+
+    document.getElementById('logout').onclick = async () => {
+      // Forget the device key first, then end the Passport session.
+      await kestrelClient.logout().catch(() => {});
+      await fetch('/logout', { method: 'POST' });
+      say('Signed out.');
+    };
+  </script>
+</body>
+</html>

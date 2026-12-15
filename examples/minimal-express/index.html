@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Minimal kestrel-session example</title>
+</head>
+<body>
+  <form id="login">
+    <input name="username" placeholder="Name" aria-label="Name" required>
+    <button>Sign in</button>
+  </form>
+  <p><button id="me">Call /api/me</button> <button id="logout">Sign out</button></p>
+  <pre id="out" role="status">Not signed in.</pre>
+
+  <script type="module">
+    import { kestrelClient } from '/session-client.js';
+
+    const out = document.getElementById('out');
+
+    document.getElementById('login').onsubmit = async (e) => {
+      e.preventDefault();
+      const body = JSON.stringify(Object.fromEntries(new FormData(e.target)));
+      const response = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (!response.ok) return (out.textContent = `Sign-in failed (${response.status}).`);
+      await kestrelClient.afterLogin({ response }); // creates and registers the device key
+      out.textContent = 'Signed in.';
+    };
+
+    document.getElementById('me').onclick = async () => {
+      const r = await kestrelClient.fetch('/api/me'); // renews the cookie when it has expired
+      out.textContent = `${r.status} ${await r.text()}`;
+    };
+
+    document.getElementById('logout').onclick = async () => {
+      await kestrelClient.logout();
+      out.textContent = 'Signed out.';
+    };
+  </script>
+</body>
+</html>

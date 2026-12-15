@@ -5,8 +5,10 @@
   "type": "module",
   "main": "src/index.js",
   "scripts": {
-    "start": "node examples/demo-server.js",
-    "start:https": "node examples/demo-server.js --https",
+    "start": "node examples/visual-demo/demo-server.js",
+    "start:https": "node examples/visual-demo/demo-server.js --https",
+    "start:minimal-express": "node examples/minimal-express/server.js",
+    "start:minimal-passport": "node examples/minimal-passport/server.js",
     "cert": "node -e \"fs.mkdirSync('certs',{recursive:true})\" && mkcert -key-file certs/localhost-key.pem -cert-file certs/localhost.pem localhost 127.0.0.1 ::1",
     "test": "node --test test/*.test.js"
   },
@@ -17,5 +19,10 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "express-session": "^1.19.0",
+    "passport": "^0.7.0",
+    "passport-local": "^1.0.0"
   }
 }
