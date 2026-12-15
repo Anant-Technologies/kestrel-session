@@ -1,71 +1,49 @@
 # Demo: a stolen session cookie
 
-A small Express app protected by kestrel-session. Log in, copy your own session
-cookie, and see how far a thief gets with it. It takes about three minutes.
+A small Express app protected by kestrel-session. The page walks a visitor
+through what happens when their session cookie is stolen, using a simulated thief.
 
 | File | What it is |
 | --- | --- |
-| `demo-server.js` | The server: login, a protected `/api/me` and a JSON dashboard |
-| `index.html` | The page with **Log in**, **Call /api/me** and **Log out** |
+| `index.html` | The walkthrough: sign in, let the thief copy your cookie, watch what they can do |
+| `demo-server.js` | The server: login, a protected `/api/me` and an optional admin dashboard |
+| `demo-thief.js` | The simulated thief and each visitor's own view |
 
-The demo login accepts any username. It is not real authentication, so don't
-deploy it as it is.
+The demo login accepts any name. It is not real authentication.
 
 ## Setup
 
-You need Node 20 or newer, Google Chrome and `curl`.
-
-From the project root, install and start. `COOKIE_TTL_SEC=60` makes the cookie
-last 60 seconds instead of the default 5 minutes, so you don't have to wait as
-long:
+You need Node 20 or newer. From the project root:
 
 ```bash
 npm ci
 ```
 
 ```bash
-COOKIE_TTL_SEC=60 npm start
+npm start
 ```
 
-## 1. Log in
+Open <http://localhost:3000> and follow the steps on the page. `curl` is only
+needed for the optional "Try it yourself" boxes.
 
-1. Open <http://localhost:3000>, enter a username and click **Log in**.
-2. Wait for `"status": "bound"`. Your browser now holds a private key that the
-   server can check.
-3. Click **Call /api/me**. It shows your username.
+The cookie lasts 30 seconds so nobody waits long. The library default is 5
+minutes. Change it with `COOKIE_TTL_SEC`.
 
-## 2. Steal the cookie
+## How the thief works
 
-Do this within 60 seconds of logging in.
+"Thief copies my cookie" keeps a copy of the visitor's own cookie on the server.
+The thief then sends real HTTP requests with it, over a private loopback
+listener, so the library answers as it would answer anyone. To renew, the thief
+has to make its own key, which is refused. The page never receives the cookie
+value.
 
-1. Open DevTools → **Application** → **Cookies** → `http://localhost:3000` and
-   copy the value of `__Host-kestrel`.
-2. In a second terminal, save it, replacing `PASTE_VALUE`:
+Each visitor can only steal from themselves and sees only their own alerts.
+Copies are dropped after an hour, and thief buttons are limited to 20 a minute
+per visitor. All of this is kept in the server's memory, so run one instance.
 
-```bash
-COOKIE='__Host-kestrel=PASTE_VALUE'
-```
-
-3. Use it as the thief:
-
-```bash
-curl -i -H "Cookie: $COOKIE" http://localhost:3000/api/me
-```
-
-You get `200` and your username. A copied cookie **does** work until it expires.
-
-## 3. The stolen cookie expires
-
-1. Wait until 60 seconds after logging in, then run the same `curl` command. You
-   get `401` with `session_expired`.
-2. In the browser, click **Call /api/me**. It still works, and DevTools shows a
-   new cookie value. Only your browser could renew, because only it has the key.
-
-## 4. Reusing the old cookie is caught
-
-1. Wait 15 seconds, then run `curl` again. You get `401` with `revoked`.
-2. Click **Call /api/me**. You get `no_session`: the whole session has ended, so
-   log in again to start over.
+By default, if an old cookie is presented more than 10 seconds after the browser
+has renewed it, the session is ended for both the thief and the real user, who
+has to sign in again. The server can't tell which of the two is the thief.
 
 ## Run over HTTPS (for Chrome DBSC)
 
@@ -118,42 +96,52 @@ npm run cert
 ```
 
 ```bash
-COOKIE_TTL_SEC=60 npm run start:https
+npm run start:https
 ```
 
-Open <https://localhost:3443> and log in. In the `curl` steps above, use that
-address too. The certificate and its private key are saved in `certs/`, which Git
-ignores.
+Open <https://localhost:3443> and sign in. The certificate and its private key
+are saved in `certs/`, which Git ignores.
 
 In Chrome, enable `chrome://flags/#enable-standard-device-bound-session-credentials`
-and relaunch. `"boundWith": "dbsc"` from `/api/me` means Chrome bound the session;
-`webcrypto` means the fallback did.
+and relaunch. After signing in, the page's "The server" box says "Key held by
+Chrome (DBSC)" if Chrome bound the session, or "Key held by this browser" if the
+fallback did.
 
 On Linux, Chrome may have no hardware key store to use. For testing only, also
 enable `chrome://flags/#enable-bound-session-credentials-software-keys-for-manual-testing`
 if your Chrome version has it. Software keys give up DBSC's hardware protection.
 
-## See what the server recorded
+## Your name and logo
 
-- The server terminal shows a line with `rotated_token_reuse revoke`.
-- <http://localhost:3000/admin/kestrel> lists the revoked session and the
-  event.
+A hosted copy can show a company name and logo above the page. They come from
+settings on the server, so keep the logo file outside the repository:
 
-## If something differs
+```bash
+BRAND_NAME="Example Ltd" BRAND_LOGO=/path/to/logo.svg BRAND_URL=https://example.com npm start
+```
 
-| What you see | Likely reason |
-| --- | --- |
-| `session_expired` on the first `curl` | The 60 seconds had passed. Log out, log in and copy the new value |
-| `no_session` on the first `curl` | The value is incomplete, or you logged out, or restarted a server that keeps sessions in memory |
-| Everything reset | By default sessions are kept in memory, so restarting the server clears them (see below) |
+All three are optional. Without them the page shows no branding.
 
-## What this does not show
+## Admin dashboard
 
-- The demo covers the WebCrypto fallback and Chrome's DBSC.
-- A thief has access until the cookie expires. Two clients using it at the same
-  time is not detected.
+`/admin/kestrel` shows every visitor's sessions and alerts, so it is off unless
+you set a token:
 
-The demo listens on this machine only. `HOST=0.0.0.0 ADMIN_TOKEN=<secret> npm start` opens it to other machines, and the dashboard then needs that token.
+```bash
+ADMIN_TOKEN=choose-a-long-secret npm start
+```
+
+```bash
+curl -H 'Authorization: Bearer choose-a-long-secret' http://localhost:3000/admin/kestrel
+```
+
+## Before hosting it
+
+- Serve it over HTTPS.
+- The demo does not set Express `trust proxy`. Behind a proxy or load balancer,
+  every visitor then appears to share one address and one rate limit. Set it in
+  `demo-server.js` to your proxy's address only.
+- It listens on this machine only. `HOST=0.0.0.0` opens it to other machines.
 
 ## Keeping sessions in a database
 

@@ -2,36 +2,295 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Demo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stolen cookie demo</title>
   <style>
-    body { font: 15px/1.5 system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; }
-    button, input { font: inherit; padding: 6px 10px; }
-    pre { background: #f4f4f5; padding: 12px; border-radius: 8px; overflow: auto; }
+    body { font: 15px/1.55 system-ui, sans-serif; color: #18181b; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 24px; line-height: 1.25; }
+    h2 { font-size: 18px; margin-top: 32px; }
+    button, input { font: inherit; padding: 6px 12px; }
+    button:disabled { opacity: .45; }
+    .box { border: 1px solid #d4d4d8; border-radius: 8px; padding: 12px 16px; margin: 16px 0; }
+    .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .columns .box { margin: 0; }
+    /* Green is about you being safe. Red is the thief, or harm to you. */
+    .columns h3 { font-size: 13px; margin: 0 0 6px; color: #52525b; }
+    .big { font: 600 18px ui-monospace, monospace; }
+    .muted { color: #52525b; }
+    .step { margin: 14px 0; }
+    #answer { border-radius: 8px; padding: 12px 16px; background: #f4f4f5; }
+    /* noinspection CssUnusedSymbol */
+    .good, #answer.good { background: #dcfce7; border-color: #4ade80; }
+    /* noinspection CssUnusedSymbol */
+    .bad, #answer.bad, #events li:not(.muted) { background: #fee2e2; border-color: #f87171; }
+    #events li:not(.muted) { border-radius: 6px; padding: 4px 8px; margin: 4px 0; }
+    pre { background: #f4f4f5; padding: 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
+    summary { cursor: pointer; color: #1d4ed8; }
+    #brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; font-weight: 600; }
+    #brand[hidden] { display: none; }
+    #brand img { max-height: 40px; max-width: 220px; }
   </style>
 </head>
 <body>
-  <h1 id="title">Demo</h1>
-  <p>Log in, then call the protected API. The session cookie is short-lived and renews only with this browser's key.</p>
-  <form id="login"><input name="username" placeholder="username" aria-label="Username" required> <button>Log in</button></form>
-  <p><button id="me">Call /api/me</button> <button id="logout">Log out</button></p>
-  <pre id="out">Not logged in.</pre>
+  <header><a id="brand" hidden></a></header>
+  <h1>What if someone steals your session cookie?</h1>
+  <p>Most sites keep you signed in with a cookie, and anyone who copies it becomes you, often for days or weeks.</p>
+  <p><strong>kestrel-session limits that.</strong> The cookie lasts only a few minutes, and only a key held by your browser can renew it. A thief who copies the cookie is shut out when it expires. If they use an old cookie after your browser has renewed it, the whole session is ended.</p>
+  <div class="box">Here the cookie lasts <strong id="ttl">30</strong> seconds so you don't have to wait. The default is 5 minutes. The thief is simulated by this site's server, using a copy of your own demo cookie.</div>
+
+  <h2>Try it</h2>
+
+  <div class="step">
+    <strong>Step 1.</strong> Sign in with any name.
+    <form id="login">
+      <input name="username" placeholder="Your name" aria-label="Your name" maxlength="40" required>
+      <button id="signin">Sign in</button>
+      <button type="button" id="reset">Start over</button>
+    </form>
+  </div>
+
+  <div class="columns">
+    <div class="box"><h3>Your browser</h3><div class="big" id="yours">–</div><div class="muted" id="yoursNote">Not signed in.</div></div>
+    <div class="box"><h3>The thief</h3><div class="big" id="thief">–</div><div class="muted" id="thiefNote">Nothing stolen yet.</div></div>
+    <div class="box"><h3>The server</h3><div class="big" id="server">–</div><div class="muted" id="serverNote">No session.</div></div>
+  </div>
+
+  <p id="answer" role="status">Sign in to begin.</p>
+
+  <div class="step"><strong>Step 2.</strong> <button id="steal">Thief copies my cookie</button></div>
+
+  <div class="step">
+    <strong>Step 3.</strong> <button id="use">Thief uses it</button>
+    <span class="muted">Right away it works. Try again after the countdown.</span>
+    <details>
+      <summary>Try it yourself with curl</summary>
+      <ol>
+        <li>Open your browser's developer tools and find the cookies for this site (<em>Application</em> in Chrome and Edge, <em>Storage</em> in Firefox and Safari).</li>
+        <li>Copy the value of <code>__Host-kestrel</code> and paste it into this command:</li>
+      </ol>
+      <pre id="curlUse"></pre>
+      <p>Run it at once (it works), then again after the countdown (it is refused).</p>
+    </details>
+  </div>
+
+  <div class="step">
+    <strong>Step 4.</strong> <button id="renew">Thief tries to renew</button>
+    <span class="muted">The thief has the cookie but not your key.</span>
+    <details>
+      <summary>Try it yourself with curl</summary>
+      <p>Ask to renew your own session. The server answers with a challenge that only your browser's key can sign.</p>
+      <pre id="curlRenew">Sign in first.</pre>
+    </details>
+  </div>
+
+  <div class="step">
+    <strong>Step 5.</strong> Wait for the countdown to reach zero, then <button id="me">I use the site</button>
+    <span class="muted">Your browser renews the cookie by itself.</span>
+  </div>
+
+  <div class="step">
+    <strong>Step 6.</strong> Now press <em>Thief uses it</em> again, at least 10 seconds after step 5. The server sees an old cookie come back and ends the session, for the thief and for you. That is deliberate: sign in again to start over.
+  </div>
+
+  <h2>What the server noticed</h2>
+  <ul id="events"><li class="muted">Nothing yet.</li></ul>
+
+  <h2>What this does not stop</h2>
+  <ul>
+    <li>A stolen cookie works until it expires.</li>
+    <li>Where the key is held in software, someone who copies your whole browser profile may get the key too.</li>
+    <li>Malware acting on your own device while you are signed in.</li>
+  </ul>
+
   <script type="module">
     import { kestrelClient } from '/session-client.js';
-    import { NAMESPACE } from '/namespace.js';
-    document.title = document.getElementById('title').textContent = `${NAMESPACE} demo`;
-    const out = (x) => (document.getElementById('out').textContent = JSON.stringify(x, null, 2));
-    document.getElementById('login').onsubmit = async (e) => {
+
+    const byId = (id) => document.getElementById(id);
+    const set = (id, text) => { byId(id).textContent = text; };
+    let state = { signedIn: false };
+    let busy = false;
+
+    function say(text, tone = '') {
+      set('answer', text);
+      byId('answer').className = tone;
+    }
+
+    const post = async (path) => {
+      const r = await fetch(path, { method: 'POST' });
+      return { ok: r.ok, ...await r.json().catch(() => ({})) };
+    };
+
+    const REASONS = {
+      session_expired: 'the cookie has expired',
+      no_session: 'the cookie is no longer accepted',
+      revoked: 'the session has been ended',
+      key_mismatch: 'the signature was made with the wrong key',
+      wrong_method: 'this session renews another way',
+      not_bound: 'no key is registered yet',
+      rate_limited: 'too many requests, wait a minute',
+      slow_down: 'too many tries, wait a minute',
+    };
+    const why = (code) => REASONS[code] ?? code ?? 'refused';
+
+    const EVENTS = {
+      refresh_key_mismatch: 'A renewal signed with the wrong key',
+      rotated_token_reuse: 'An old cookie was used again',
+      network_change: 'The session was used from a different address',
+      unbound_session: 'No key was registered in time',
+      challenge_replay: 'A challenge was used twice or too late',
+    };
+
+    // An old cookie came back, so the server ended the session for everyone.
+    const caught = (code) => code === 'revoked' || state.ended === 'rotated_token_reuse';
+    const CAUGHT = 'Stolen cookie detected: an old cookie was used again, so the session is ended for the thief and for you. Press "Start over" to sign in again.';
+
+    function paint(id, tone) {
+      const box = byId(id).closest('.box');
+      box.classList.toggle('good', tone === 'good');
+      box.classList.toggle('bad', tone === 'bad');
+    }
+
+    function card(id, cookie, empty) {
+      if (!cookie) {
+        set(id, '–');
+        set(`${id}Note`, empty);
+        return;
+      }
+      set(id, `cookie ${cookie.label}`);
+      set(`${id}Note`, cookie.secondsLeft ? `Expires in ${cookie.secondsLeft} s` : 'Expired');
+    }
+
+    async function refreshState() {
+      const r = await fetch('/demo/state');
+      if (!r.ok) return;
+      state = await r.json();
+      set('ttl', state.ttl);
+      const signedIn = state.signedIn && !state.ended;
+      card('yours', signedIn ? state.yours : null,
+        signedIn ? 'Cookie expired. It renews on your next request.' : state.signedIn ? 'Signed out.' : 'Not signed in.');
+      card('thief', state.signedIn ? state.thief : null, 'Nothing stolen yet.');
+      const session = !state.signedIn ? '' : state.ended ? 'bad' : 'good';
+      paint('server', session);
+      paint('yours', session);
+      // The thief is red for as long as they hold a copy, even one that no longer works.
+      paint('thief', state.signedIn && state.thief ? 'bad' : '');
+      set('server', !state.signedIn ? '–' : state.ended ? 'Session ended' : 'Session live');
+      set('serverNote', !state.signedIn ? 'No session.'
+        : state.ended ? 'Nobody can use it now.'
+        : state.method === 'dbsc' ? 'Key held by Chrome (DBSC).'
+        : state.method ? 'Key held by this browser.' : 'Waiting for your key.');
+
+      const items = (state.events ?? []).slice().reverse().map((ev) => {
+        const li = document.createElement('li');
+        const outcome = ev.action === 'revoke' ? 'session ended' : 'reported';
+        li.textContent = `${new Date(ev.at).toLocaleTimeString()}: ${EVENTS[ev.type] ?? ev.type} (${outcome})`;
+        return li;
+      });
+      if (items.length) byId('events').replaceChildren(...items);
+      else byId('events').innerHTML = '<li class="muted">Nothing yet.</li>';
+
+      byId('steal').disabled = busy || !signedIn || !state.method;
+      byId('use').disabled = byId('renew').disabled = busy || !state.thief;
+      byId('me').disabled = busy || !state.signedIn;
+      byId('signin').disabled = busy || signedIn;
+
+      const origin = location.origin;
+      set('curlUse', `curl -i ${origin}/api/me -H 'Cookie: __Host-kestrel=PASTE_COOKIE_HERE'`);
+      if (state.signedIn) {
+        set('curlRenew', state.method === 'dbsc'
+          ? `curl -i -X POST ${origin}/kestrel/dbsc/refresh -H 'Sec-Secure-Session-Id: ${state.sid}'`
+          : `curl -i -X POST ${origin}/kestrel/refresh -H 'Content-Type: application/json' -d '{"sid":"${state.sid}"}'`);
+      }
+    }
+
+    // One action at a time, and the page is up to date after each.
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      try {
+        await action();
+      } catch (err) {
+        say(`Something went wrong: ${err.message}`, 'bad');
+      } finally {
+        busy = false;
+        await refreshState();
+      }
+    }
+
+    async function signOut() {
+      // A session the server already ended is fine: there is nothing left to sign out of.
+      await kestrelClient.logout().catch(() => {});
+    }
+
+    byId('login').onsubmit = (e) => {
       e.preventDefault();
       const username = new FormData(e.target).get('username');
-      const r = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
-      if (!r.ok) return out(await r.json());
-      out({ status: 'logged in, binding device...' });
-      try { out({ status: 'bound', ...(await kestrelClient.afterLogin({ response: r })) }); } catch (err) { out({ error: err.message }); }
+      run(async () => {
+        const r = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
+        if (!r.ok) return say(`Sign-in failed: ${why((await r.json()).error)}.`, 'bad');
+        say('Signed in. Your browser is creating its key...');
+        byId('events').replaceChildren();
+        await kestrelClient.afterLogin({ response: r });
+        say('Signed in, and your browser holds the key. Now let the thief copy your cookie.', 'good');
+      });
     };
-    document.getElementById('me').onclick = async () => out(await (await kestrelClient.fetch('/api/me')).json());
-    document.getElementById('logout').onclick = async () => {
-      try { await kestrelClient.logout(); out({ status: 'logged out' }); } catch (err) { out({ error: err.message }); }
-    };
+
+    byId('reset').onclick = () => run(async () => {
+      await signOut();
+      await post('/demo/reset');
+      location.reload();
+    });
+
+    byId('steal').onclick = () => run(async () => {
+      // Make sure the cookie is fresh, then let the server take a copy of it.
+      await kestrelClient.fetch('/api/me');
+      const r = await post('/demo/steal');
+      if (!r.ok) return say(`Nothing to steal: ${why(r.error)}.`, 'bad');
+      say('The thief now has a copy of your cookie, but not your key.', 'bad');
+    });
+
+    byId('use').onclick = () => run(async () => {
+      const r = await post('/demo/thief/use');
+      if (!r.ok) return say(`The thief could not try: ${why(r.error)}.`, 'bad');
+      if (r.status === 200) return say(`The thief is in, as ${r.user}. A copied cookie works until it expires.`, 'bad');
+      if (caught(r.error)) return say(CAUGHT, 'bad');
+      say(`The thief is refused (${r.status}): ${why(r.error)}. With an ordinary cookie they would still be in.`, 'bad');
+    });
+
+    byId('renew').onclick = () => run(async () => {
+      const r = await post('/demo/thief/renew');
+      if (!r.ok) return say(`The thief could not try: ${why(r.error)}.`, 'bad');
+      if (r.status === 200) return say('The thief renewed the cookie. That should not happen.', 'bad');
+      if (caught(r.error)) return say(CAUGHT, 'bad');
+      say(`The thief cannot renew (${r.status}): ${why(r.error)}.`, 'bad');
+    });
+
+    byId('me').onclick = () => run(async () => {
+      const r = await kestrelClient.fetch('/api/me');
+      const body = await r.json();
+      if (r.ok) return say(`You are still signed in as ${body.user}.`, 'good');
+      say(`You are signed out: ${why(body.error)}. Press "Start over" to sign in again.`, 'bad');
+    });
+
+    // The company name and logo, if this copy of the demo was given any.
+    async function showBrand() {
+      const { name, url, logo } = await (await fetch('/brand')).json();
+      if (!name && !logo) return;
+      const link = byId('brand');
+      if (url) link.href = url;
+      if (logo) {
+        const img = document.createElement('img');
+        img.src = logo;
+        img.alt = name ? '' : 'Company logo';
+        link.append(img);
+      }
+      if (name) link.append(name);
+      link.hidden = false;
+    }
+    showBrand().catch(() => {});
+
+    await refreshState();
+    setInterval(() => { if (!busy) refreshState(); }, 1000);
   </script>
 </body>
 </html>

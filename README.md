@@ -7,7 +7,7 @@ A working prototype of the kestrel-session MVP: session cookies that live 5 minu
 ```bash
 npm install
 npm test          # end-to-end tests over real HTTP with real ES256 signatures
-npm start         # demo on http://localhost:3000, dashboard JSON at /admin/kestrel
+npm start         # stolen-cookie demo on http://localhost:3000 (see examples/README.md)
 ```
 
 Requires Node 20 or newer.
@@ -56,6 +56,11 @@ Detection runs on every request:
 | Session still unbound 60s after login | Block (`mode: 'enforce'`) or allow (`'monitor'`), alert |
 | Key offered more than 60s after login | Reject, alert |
 | Request from a new IP | Alert only |
+
+If an old cookie is presented more than 10 seconds (`rotationGraceSec`) after
+the browser has renewed it, the session is ended for everyone holding it,
+including the real user, who has to sign in again. The server can't tell which of
+the two is the thief.
 
 All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 
