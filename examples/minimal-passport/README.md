@@ -14,6 +14,14 @@ npm run start:minimal-passport
 
 Open <http://localhost:3000>. The example accepts any name and password.
 
+For sign-in that redirects, as with OAuth or SAML, run the second example,
+[oauth-server.js](oauth-server.js). It includes a stand-in provider, so it needs
+no account:
+
+```bash
+npm run start:minimal-passport-oauth
+```
+
 ## The one thing to get right
 
 Passport's cookie (`connect.sid`) keeps working wherever it is copied to.
@@ -35,12 +43,12 @@ left with just `req.isAuthenticated()` is as exposed as before.
    });
    ```
 
-2. **Put one guard on every signed-in route.** Copy `signedIn` from
-   [server.js](server.js). It requires both sessions, checks that they come from
+2. **Put one guard on every signed-in route.** Copy
+   [bound-session.js](bound-session.js). Its `signedIn` requires both sessions, checks that they come from
    the same sign-in, and ends Passport's session once kestrel-session has ended
    its own.
 
-3. **End both on sign-out**, as the `/logout` route does.
+3. **End both on sign-out**, with `signOut` from the same file.
 
 4. **In the browser**, call `kestrelClient.afterLogin({ response })` after
    sign-in, and use `kestrelClient.fetch` for your API calls so an expired cookie
@@ -48,10 +56,13 @@ left with just `req.isAuthenticated()` is as exposed as before.
 
 ## Things to know
 
-- Signing in has to be a `fetch` from the page. After a redirect, such as an
-  OAuth or SAML callback or a plain form post, the browser script cannot read the
-  headers it registers its key with. Pass `startSession(...).registration` to the
-  page yourself, as `kestrelClient.afterLogin({ registration })`.
+- After a redirect sign-in (OAuth, SAML or a plain form post) there is no
+  `fetch` response for the browser script to read. Render what `startSession`
+  returns as `registration` into the callback page, and call
+  `kestrelClient.afterLogin({ registration })` there, as `oauth-server.js` does.
+  Do it at once: a key can be registered for 60 seconds after sign-in.
+- A SAML provider posts back from another site, so your `express-session` cookie
+  may need `sameSite: 'none'` for that step. This example has not been run with SAML.
 - Page requests that load HTML directly are not renewed by the browser script.
   Outside Chrome with DBSC, a protected page opened after the cookie has expired
   is refused, so guard your API calls and load data from the page.

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Passport redirect sign-in with kestrel-session</title>
+</head>
+<body>
+  <h1>Passport redirect sign-in</h1>
+  <p><a href="/auth/login">Sign in with the example provider</a></p>
+  <p><button id="me">Call /api/me</button> <button id="logout">Sign out</button></p>
+  <pre id="out" role="status"></pre>
+
+  <script type="module">
+    import { kestrelClient } from '/session-client.js';
+
+    const out = document.getElementById('out');
+    document.getElementById('me').onclick = async () => {
+      const r = await kestrelClient.fetch('/api/me');
+      out.textContent = `${r.status} ${await r.text()}`;
+    };
+    document.getElementById('logout').onclick = async () => {
+      // Forget the device key first, then end the Passport session.
+      await kestrelClient.logout().catch(() => {});
+      await fetch('/logout', { method: 'POST' });
+      out.textContent = 'Signed out.';
+    };
+  </script>
+</body>
+</html>

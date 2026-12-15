@@ -1,10 +1,7 @@
 // kestrel-session added to an app that already signs people in with Passport.
 //   npm install && npm run start:minimal-passport  ->  http://localhost:3000
 // In your app, import from 'kestrel-session' instead of '../../src/index.js'.
-//
-// Passport's cookie (connect.sid) stays valid for as long as express-session says,
-// wherever it is copied to. A route is protected only if it also asks for the
-// kestrel-session cookie, so every signed-in route below uses `signedIn`.
+// For sign-in through OAuth or SAML redirects, see oauth-server.js.
 
 import express from 'express';
 import session from 'express-session';
@@ -14,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createKestrel } from '../../src/index.js';
+import { signedIn, signOut } from './bound-session.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -43,31 +41,7 @@ export function createApp({
   app.use(auth.initialize());
   app.use(auth.session());
 
-  const endPassportSession = (req, done) => req.session.destroy(done);
-
-  /** Both sessions must be live, and must belong to the same sign-in. */
-  const signedIn = [
-    async (req, res, next) => {
-      try {
-        if (!req.isAuthenticated()) return res.status(401).json({ error: 'not_signed_in' });
-        // Once kestrel-session ends a session, end Passport's one too.
-        const bound = await kestrel.store.getSession(req.session.kestrelSid);
-        if (!bound || bound.revoked) return endPassportSession(req, () => res.status(401).json({ error: 'revoked' }));
-        next();
-      } catch (e) {
-        next(e);
-      }
-    },
-    // An expired cookie is refused here, and the browser script then renews it.
-    kestrel.requireSession,
-    (req, res, next) => {
-      const { sessionId, userId } = req.boundSession;
-      if (sessionId !== req.session.kestrelSid || userId !== req.user.id) {
-        return res.status(401).json({ error: 'session_mismatch' });
-      }
-      next();
-    },
-  ];
+  const guard = signedIn(kestrel); // see bound-session.js
 
   app.post('/login', kestrel.rateLimit, auth.authenticate('local'), async (req, res, next) => {
     try {
@@ -80,18 +54,9 @@ export function createApp({
     }
   });
 
-  app.get('/api/me', signedIn, (req, res) => res.json({ user: req.user.id }));
+  app.get('/api/me', guard, (req, res) => res.json({ user: req.user.id }));
 
-  // Not behind `signedIn`: signing out must work after the short cookie has expired.
-  app.post('/logout', async (req, res, next) => {
-    try {
-      const bound = await kestrel.store.getSession(req.session.kestrelSid);
-      if (bound && !bound.revoked) await kestrel.revoke(bound, 'logout');
-      req.logout((err) => (err ? next(err) : endPassportSession(req, () => res.json({ ok: true }))));
-    } catch (e) {
-      next(e);
-    }
-  });
+  app.post('/logout', signOut(kestrel));
 
   app.get('/', (req, res) => res.sendFile(path.join(here, 'index.html')));
 
