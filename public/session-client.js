@@ -118,6 +118,8 @@ export const kestrelClient = {
     const r = await fetch(`${BASE}/challenge`, { credentials: 'same-origin' });
     if (!r.ok) throw new Error('no_session');
     const { sid, bound } = await r.json();
+    // A key saved for an earlier sign-in must never renew that session again.
+    if ((await idbGet('device'))?.sid !== sid) await idbPut('device', null);
     if (bound) return { method: 'dbsc' };
     if (!reg?.challenge || reg.sid !== sid) throw new Error('missing_registration');
     const { challenge } = reg;

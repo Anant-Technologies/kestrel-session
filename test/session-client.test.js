@@ -89,6 +89,25 @@ test('logout keeps the device key until the server confirms', async (t) => {
   assert.equal(saved, null);
 });
 
+test('a new sign-in does not keep the previous session\'s device key', async (t) => {
+  const stub = globalThis.fetch;
+  t.after(() => { globalThis.fetch = stub; });
+  let current;
+  globalThis.fetch = async (url, init) => (url === `/${NAMESPACE}/challenge`
+    ? reply(200, { sid: current, bound: true })
+    : stub(url, init));
+
+  current = 's1'; // the same session again, as after a page reload
+  await kestrelClient.afterLogin({ waitForDbscMs: 0 });
+  assert.equal(saved.sid, 's1', 'its key is kept');
+
+  current = 's2'; // someone else signs in, and DBSC binds them
+  assert.deepEqual(await kestrelClient.afterLogin({ waitForDbscMs: 0 }), { method: 'dbsc' });
+  assert.equal(saved, null);
+  assert.equal((await kestrelClient.fetch('/api/me')).status, 401);
+  assert.equal(refreshCalls, 0, 'the previous session is not renewed');
+});
+
 // Keep last: use() registers the extension for the rest of this file.
 test('a client extension signs its saved state and stores the reply', async () => {
   const sent = [];

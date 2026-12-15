@@ -55,9 +55,17 @@ The renewal is always refused. This setting decides what happens to the session.
 - **`'revoke'`**: the session ends, and the real user logs in again.
 
 On the renewal routes, `'revoke'` applies only when the request also carries one
-of that session's cookies, so knowing the session id is not enough. Without a
-cookie the event is reported as `alert`. A browser drops an expired cookie, so
+of that session's unexpired cookies, so knowing the session id is not enough.
+Otherwise the event is reported as `alert`. A browser drops an expired cookie, so
 expect `alert` on most renewals.
+
+## Limits under a flood
+
+- **Stored sessions are not capped.** A flood of sign-ins takes memory or
+  database space until the sessions expire. Rate limit your login route.
+- **Someone who has a session id can slow its renewal** by sending requests from
+  many addresses at once, because each waits for that session's lock. Keep
+  session ids out of logs and pages that others can read.
 
 ## `onRisk`: be told about suspicious activity
 
