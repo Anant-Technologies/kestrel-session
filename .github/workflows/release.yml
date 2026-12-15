@@ -1,0 +1,72 @@
+# Push a tag such as v0.1.0 to test the package and publish it as a GitHub release.
+# "Run workflow" on the Actions tab tests and packs without releasing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # Throwaway databases for test/live-stores.test.js. Removed when the job ends.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-retries 10
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check the tag matches package.json
+        if: github.ref_type == 'tag'
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json ($version)"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      # The database drivers are the user's choice, so they are not dependencies.
+      - run: npm install --no-save pg@8 redis@6
+
+      - name: Test, including the real Redis and Postgres stores
+        run: npm test
+        env:
+          KESTREL_TEST_REDIS_URL: redis://localhost:6379
+          KESTREL_TEST_DATABASE_URL: postgres://postgres:throwaway@localhost:5432/postgres
+
+      - run: npm pack
+
+      - name: Create the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ./*.tgz --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

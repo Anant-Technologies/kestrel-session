@@ -1,111 +1,159 @@
-# kestrel-session prototype: device-bound sessions for Express
+# kestrel-session
 
-A working prototype of the kestrel-session MVP: session cookies that live 5 minutes and can only be renewed by the device that logged in. A cookie copied off a user's machine stops working at expiry, and reusing an old cookie revokes the session.
+Device-bound sessions for Express, so that a copied session cookie soon stops working.
 
-## Quick start
+> **Status:** a working prototype. It has not had an external security review.
+
+## The problem
+
+Most sites keep you signed in with a session cookie, and whoever holds the cookie is treated as you. Passkeys and two-factor login protect the sign-in, but not the cookie issued after it. Malware that copies the cookie can use it from another machine, often for days or weeks.
+
+## What kestrel-session does
+
+- **Short-lived cookies.** A cookie lasts 5 minutes by default.
+- **Renewal tied to the device.** A new cookie needs a signature from a private key held by the user's browser. Only the public key is on your server.
+- **Old cookies end the session.** If a cookie comes back after the browser has renewed it, the session is revoked.
+- **Works across browsers.** It uses Chrome's Device Bound Session Credentials (DBSC) where available, and a WebCrypto key elsewhere.
+
+You keep your own login. kestrel-session takes over once it succeeds, and runs inside your server, so session cookies don't pass through a third party.
+
+## Try the demo
+
+The demo walks through what happens when your session cookie is stolen. From a copy of this repository, with Node 20 or newer:
 
 ```bash
 npm install
-npm test          # end-to-end tests over real HTTP with real ES256 signatures
-npm start         # stolen-cookie demo on http://localhost:3000 (see examples/README.md)
+npm start         # http://localhost:3000
 ```
 
-Requires Node 20 or newer.
+See [examples/README.md](examples/README.md).
 
-## Integrating it (about 5 lines)
+## Install
+
+Download a release and install it in your app:
+
+```bash
+npm install https://github.com/Anant-Technologies/kestrel-session/releases/download/v0.1.0/kestrel-session-0.1.0.tgz
+```
+
+## Add it to your app
+
+On the server:
 
 ```js
-import { createKestrel } from './src/index.js';
-const kestrel = createKestrel({ onRisk: (ev) => sendToSiem(ev) });
+import express from 'express';
+import { createKestrel } from 'kestrel-session';
 
-app.use('/kestrel', kestrel.router);           // binding + refresh endpoints
-app.post('/login', yourAuth, async (req, res, next) => {
+const kestrel = createKestrel({ onRisk: (ev) => console.log(ev.type, ev.action) });
+
+app.use('/kestrel', kestrel.router);                             // binding and renewal routes
+app.use(express.static('node_modules/kestrel-session/public'));  // the browser script
+
+app.post('/login', kestrel.rateLimit, yourAuth, async (req, res, next) => {
   try {
-    await kestrel.startSession(req, res, req.user.id);   // after your own login succeeds
+    await kestrel.startSession(req, res, req.user.id);           // after your own login succeeds
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/*', kestrel.requireSession, handler);      // req.boundSession.userId is set
+
+app.get('/api/me', kestrel.requireSession, (req, res) => {
+  res.json({ user: req.boundSession.userId });
+});
 ```
 
-In the browser (only needed for browsers without DBSC):
+In the browser:
 
 ```js
 import { kestrelClient } from '/session-client.js';
+
 const response = await fetch('/login', init);     // your login call
-await kestrelClient.afterLogin({ response });     // binds a non-extractable key (skips if DBSC bound)
-const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it expires
+await kestrelClient.afterLogin({ response });     // creates and registers the key, unless DBSC did
+const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it has expired
 ```
+
+Cookies are marked `Secure` by default, so serve your app over HTTPS.
 
 ## How it works
 
 | Step | Chrome with DBSC | Other browsers (session-client.js) |
 | --- | --- | --- |
 | Login | Server sends `Secure-Session-Registration` | Server sends `kestrel-Challenge` and `kestrel-Id` |
-| Bind | Chrome creates a TPM-backed key, posts a signed JWT to `/kestrel/dbsc/start` | session-client.js creates a non-extractable WebCrypto P-256 key, posts a signed JWT to `/kestrel/register` |
-| Every ~5 min | Chrome calls `/kestrel/dbsc/refresh`, gets a 403 challenge, signs it | `kestrelClient.fetch` sees `session_expired` or `no_session`, calls `/kestrel/refresh`, signs the challenge |
+| Bind | Chrome creates a hardware-held key and posts a signed JWT to `/kestrel/dbsc/start` | The script creates a non-extractable WebCrypto P-256 key and posts a signed JWT to `/kestrel/register` |
+| Renew, about every 5 minutes | Chrome calls `/kestrel/dbsc/refresh` and signs the challenge it gets | The script calls `/kestrel/refresh` and signs the challenge |
 | Result | New short-lived cookie | New short-lived cookie |
 
-Detection runs on every request:
+### What it detects
 
 | Signal | Default action |
 | --- | --- |
-| Refresh signed by a different key | Reject, alert |
-| Cookie reused after the client rotated past it (10s grace) | Revoke session |
-| Challenge replayed or older than 60s | Reject, alert |
-| Session still unbound 60s after login | Block (`mode: 'enforce'`) or allow (`'monitor'`), alert |
-| Key offered more than 60s after login | Reject, alert |
-| Request from a new IP | Alert only |
+| Renewal signed with the wrong key | Refuse, alert |
+| Old cookie used after the browser renewed it (10s grace) | Revoke session |
+| Challenge replayed or older than 60s | Refuse, alert |
+| No key registered 60s after login | Block (`mode: 'enforce'`) or allow (`'monitor'`), alert |
+| Key offered more than 60s after login | Refuse, alert |
+| Request from a new IP address | Alert only |
 
-If an old cookie is presented more than 10 seconds (`rotationGraceSec`) after
-the browser has renewed it, the session is ended for everyone holding it,
-including the real user, who has to sign in again. The server can't tell which of
-the two is the thief.
+Revoking ends the session for everyone holding it, including the real user, who has to sign in again. The server can't tell which of the two is the thief.
 
 All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 
 ## Options
 
-`cookieTtlSec` (300), `challengeTtlSec` (60), `bindGraceSec` (60), `sessionMaxAgeSec` (30 days), `rotationGraceSec` (10), `expiredTokenRetentionSec` (1 hour), `maxRecentEvents` (50), `mode` (`'enforce'`), `keyMismatchAction` (`'alert'`), `rateLimitPerMin` (300), `basePath` (`'/kestrel'`), `cookieName` (`'__Host-kestrel'`), `store` (in-memory by default), `onRisk`, `now`. See [CONFIGURATION.md](CONFIGURATION.md) for every value and what it does. Defaults live in `src/defaults.js`. Call `kestrel.sweep()` periodically to drop expired entries and finished sessions.
+The common ones, with their defaults:
 
-## What was verified
+| Option | Default | What it sets |
+| --- | --- | --- |
+| `cookieTtlSec` | 300 | How long a cookie lasts, in seconds |
+| `mode` | `'enforce'` | What happens to a browser that never registers a key |
+| `keyMismatchAction` | `'alert'` | What a wrong-key renewal does to the session |
+| `rateLimitPerMin` | 300 | Requests allowed from one address |
+| `store` | in memory | Where sessions are kept: `PostgresStore` and `RedisStore` are included |
+| `onRisk` | none | Your function for security events |
 
-- `npm test`: cookie theft, wrong-key refresh, rotated-cookie reuse, challenge replay and expiry, tampered and `alg: none` tokens, logout, extension hooks and a promise-based store.
-- The browser client was run in headless Google Chrome: it bound a key, refreshed, and the private key could not be exported (`extractable=false`).
-- `PostgresStore` and `RedisStore` were tested against real servers (`test/live-stores.test.js`, skipped unless you set their URLs).
-- The DBSC path was tested with a real Chrome. The automated tests use a simulated client.
+See [CONFIGURATION.md](CONFIGURATION.md) for every option. Call `kestrel.sweep()` periodically to drop expired entries and finished sessions.
 
-## Known limits (by design, state them to customers)
+## What it does not stop
 
-- A stolen cookie still works until it expires (5 minutes by default).
-- The session-client.js key is software-held in IndexedDB. It stops cookie-only theft, but malware that copies the whole browser profile may copy it too. DBSC and mobile hardware keys are the strong tier.
-- Like DBSC, this does not stop malware acting live on the user's device.
-- A wrong-key renewal is refused and reported, not revoked. Set `keyMismatchAction: 'revoke'` to end the session instead, when the request also carries that session's cookie.
+- A stolen cookie works until it expires.
+- Outside DBSC, the key is held in software. Malware that copies the whole browser profile may copy the key too, and can then renew the session unnoticed.
+- Malware acting on the user's device while they are signed in.
+- Someone who can read your login response can register their own key.
 - `boundWith: 'dbsc'` says how a key was registered. It does not prove the key is in hardware.
-- `requireProof` protects sensitive actions on the fallback path only. It signs the method and URL, not the body.
+- `requireProof`, for sensitive actions, works with the WebCrypto key only. It signs the method and URL, not the body.
 
 ## Before production
 
-A persistent store (`PostgresStore` and `RedisStore` are included), `rateLimit` on your login route, a shared limit if you run several servers, admin authentication on anything that shows `stats()` (it includes session ids, user ids and IP addresses), an error handler that hides stack traces, CSRF protection on your own routes, multi-instance testing, an external security review.
+- Use a persistent store.
+- Put `kestrel.rateLimit` on your login route, and share the limit if you run several servers.
+- Protect anything that shows `stats()`: it includes session ids, user ids and IP addresses.
+- Hide stack traces in error replies, and protect your own routes against CSRF.
+- Behind a proxy or load balancer, set Express `trust proxy` to your proxy only: see [Running behind a proxy](CONFIGURATION.md#running-behind-a-proxy).
+- Test with several instances, and get an external security review.
 
-Behind a proxy or load balancer, set Express `trust proxy` to your proxy only: see [Running behind a proxy](CONFIGURATION.md#running-behind-a-proxy).
+## Testing
+
+```bash
+npm test
+```
+
+The tests run over real HTTP with real ES256 signatures, covering cookie theft, wrong-key renewal, old-cookie reuse, challenge replay and expiry, and tampered tokens. The Redis and Postgres tests run when you give them a server: see `test/live-stores.test.js`. The DBSC path has also been tried with a real Chrome; the automated tests simulate it.
 
 ## Layout
 
 ```
-src/sessions.js            core: binding, refresh, detection, Express router + guard
-src/jwt.js                 ES256 proof verification, JWK thumbprints (node:crypto only)
-src/store.js               in-memory store and per-session lock
-src/redis-store.js         Redis store
-src/postgres-store.js      Postgres store
-src/session-expiry.js      when a database store may drop a session
-public/namespace.js        prefix for routes, cookie and headers
-public/session-core.js     isomorphic signing core (browser + tests share it)
-public/session-client.js   browser fallback client
-examples/                  demo server and page
-test/                      end-to-end tests
+src/        server library: sessions, proof checks and stores
+public/     browser script
+examples/   stolen-cookie demo
+test/       automated tests
 ```
+
+## Paid add-on: kestrel-session-lineage
+
+This library stops a copied cookie once it expires. A copied key is harder to spot, for example when malware takes the whole browser profile. **kestrel-session-lineage** is a commercial add-on that detects copied keys. It plugs into this library through its extension points, so your existing integration stays as it is.
+
+For more information, email [kestrel-session-lineage-info@anantt.com](mailto:kestrel-session-lineage-info@anantt.com).
 
 ## License
 
-[Apache License 2.0](LICENSE)
+The library in this repository is free to use under the
+[Apache License 2.0](LICENSE). The add-on is licensed separately.
