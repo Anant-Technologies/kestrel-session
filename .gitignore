@@ -5,5 +5,8 @@
 # Dependencies
 node_modules/
 
+# Compiled NestJS example
+examples/minimal-nestjs/dist/
+
 # Local TLS certificate and private key
 certs/

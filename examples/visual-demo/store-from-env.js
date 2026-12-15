@@ -1,6 +1,6 @@
 // Pick the demo's session store: REDIS_URL, DATABASE_URL (Postgres), or memory.
 // Install the client you need first: `npm install --no-save redis` (or `pg`).
-import { PostgresStore, RedisStore } from '../src/index.js';
+import { PostgresStore, RedisStore } from '../../src/index.js';
 
 export async function storeFromEnv(env = process.env) {
   if (env.REDIS_URL && env.DATABASE_URL) throw new Error('set REDIS_URL or DATABASE_URL, not both');
