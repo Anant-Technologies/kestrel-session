@@ -14,6 +14,10 @@ export const EXTEND = "if redis.call('get', KEYS[1]) == ARGV[1] then return redi
 
 // Write only while this caller still owns the lock.
 export const FENCED_SET = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('set', KEYS[2], ARGV[2], 'PX', ARGV[3]) return 1 end return 0";
+// Delete only while this caller still owns the lock. -1 means the lock was lost.
+export const FENCED_DEL = "if redis.call('get', KEYS[1]) ~= ARGV[1] then return -1 end return redis.call('del', KEYS[2])";
+// Read and delete only while this caller still owns the lock. -1 means the lock was lost.
+export const FENCED_GETDEL = "if redis.call('get', KEYS[1]) ~= ARGV[1] then return -1 end return redis.call('getdel', KEYS[2])";
 
 const unavailable = (message) => Object.assign(new Error(message), { status: 503 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -104,7 +108,14 @@ export class RedisStore {
 
   getToken(token) { return this.read(this.key('token', token)); }
 
-  async deleteToken(token) { await this.client.del(this.key('token', token)); }
+  async deleteToken(token) {
+    const lock = this.held.getStore();
+    const key = this.key('token', token);
+    if (!lock) { await this.client.del(key); return; }
+    // A blocked process can lose its lock. Its late deletes must not land.
+    const deleted = await this.client.eval(FENCED_DEL, { keys: [lock.key, key], arguments: [lock.owner] });
+    if (deleted === -1) throw unavailable('session_lock_lost');
+  }
 
   async tokensForSession(sessionId) {
     const index = this.key('tokens', sessionId);
@@ -124,7 +135,12 @@ export class RedisStore {
     const key = this.key('challenge', c);
     // A challenge never changes owner, so looking first is safe.
     if (sessionId !== undefined && (await this.read(key))?.sessionId !== sessionId) return null;
-    const raw = await this.client.getDel(key);
+    const lock = this.held.getStore();
+    // A blocked process can lose its lock. Its late deletes must not land.
+    const raw = lock
+      ? await this.client.eval(FENCED_GETDEL, { keys: [lock.key, key], arguments: [lock.owner] })
+      : await this.client.getDel(key);
+    if (raw === -1) throw unavailable('session_lock_lost');
     return raw ? JSON.parse(raw) : null;
   }
 

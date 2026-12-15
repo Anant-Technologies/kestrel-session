@@ -54,6 +54,11 @@ The renewal is always refused. This setting decides what happens to the session.
   session id cannot log the user out.
 - **`'revoke'`**: the session ends, and the real user logs in again.
 
+On the renewal routes, `'revoke'` applies only when the request also carries one
+of that session's cookies, so knowing the session id is not enough. Without a
+cookie the event is reported as `alert`. A browser drops an expired cookie, so
+expect `alert` on most renewals.
+
 ## `onRisk`: be told about suspicious activity
 
 Your function is called with each event. By default nothing happens.
@@ -68,7 +73,7 @@ ignored.
 | `ev.type` | What happened | `ev.action` |
 | --- | --- | --- |
 | `rotated_token_reuse` | An old cookie was used again | `revoke` |
-| `refresh_key_mismatch` | Wrong key | your `keyMismatchAction` |
+| `refresh_key_mismatch` | Wrong key | your `keyMismatchAction`, or `alert` without the session's cookie |
 | `challenge_replay` | A challenge was reused or too old | `alert` |
 | `unbound_session` | No key registered in time | `alert` |
 | `late_bind` | A key was offered after the 60 seconds | `alert` |
@@ -108,13 +113,29 @@ turns it off). Put the same limit on your login route:
 app.post('/login', kestrel.rateLimit, yourAuth, handler);
 ```
 
-The count is kept in each server process. Behind a proxy, set Express
-`trust proxy` to that proxy, or every user shares one address. Without a proxy,
-leave it unset: otherwise a client can fake its address with `X-Forwarded-For`.
-In the demo, `TRUST_PROXY=loopback npm start` sets it.
+The count is kept in each server process.
 
 The in-memory store keeps at most 100,000 unanswered challenges
 (`new MemoryStore({ maxChallenges })`) and drops the oldest beyond that.
+
+## Running behind a proxy
+
+Kestrel uses `req.ip` for its rate limit and `network_change` alerts. Behind a
+proxy or load balancer, Express needs to be told about it in your app:
+
+- **No proxy:** leave `trust proxy` unset.
+- **Behind a proxy:** set it to your proxy's address or subnet, for example
+  `app.set('trust proxy', '10.0.0.0/16')`. Without this, every user appears to
+  share the proxy's address.
+- **Do not use `true`.** It believes whatever address the visitor sends.
+- Allow connections to your app only from the proxy.
+- Make sure the proxy adds the visitor's address to `X-Forwarded-For`.
+
+**Check it:** from another machine, send a request through your proxy with a
+made-up `X-Forwarded-For: 203.0.113.9`. `req.ip` should show your real address,
+not the made-up one.
+
+The demo does not set `trust proxy`.
 
 ## Trying settings in the demo
 

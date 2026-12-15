@@ -80,13 +80,15 @@ All events go to `onRisk(event)` and appear in `kestrel.stats()`.
 - A stolen cookie still works until it expires (5 minutes by default).
 - The session-client.js key is software-held in IndexedDB. It stops cookie-only theft, but malware that copies the whole browser profile may copy it too. DBSC and mobile hardware keys are the strong tier.
 - Like DBSC, this does not stop malware acting live on the user's device.
-- A wrong-key renewal is refused and reported, not revoked. Set `keyMismatchAction: 'revoke'` to end the session instead; then anyone holding a session id can log that user out.
+- A wrong-key renewal is refused and reported, not revoked. Set `keyMismatchAction: 'revoke'` to end the session instead, when the request also carries that session's cookie.
 - `boundWith: 'dbsc'` says how a key was registered. It does not prove the key is in hardware.
 - `requireProof` protects sensitive actions on the fallback path only. It signs the method and URL, not the body.
 
 ## Before production
 
 A persistent store (`PostgresStore` and `RedisStore` are included), `rateLimit` on your login route, a shared limit if you run several servers, admin authentication on anything that shows `stats()` (it includes session ids, user ids and IP addresses), an error handler that hides stack traces, CSRF protection on your own routes, multi-instance testing, an external security review.
+
+Behind a proxy or load balancer, set Express `trust proxy` to your proxy only: see [Running behind a proxy](CONFIGURATION.md#running-behind-a-proxy).
 
 ## Layout
 
