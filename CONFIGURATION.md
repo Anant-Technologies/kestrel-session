@@ -37,6 +37,15 @@ cookie expires (5 minutes), because without a key it cannot be renewed.
 
 `monitor` changes only this. Reusing an old cookie still ends the session.
 
+## Reusing an old cookie
+
+If an old cookie is presented more than 10 seconds (`rotationGraceSec`) after
+the browser has renewed it, the session is ended for everyone holding it,
+including the real user, who has to sign in again. The server can't tell which of
+the two is the thief.
+
+No setting turns this off, and it applies in both modes.
+
 ## `keyMismatchAction`: a renewal is signed with the wrong key
 
 The renewal is always refused. This setting decides what happens to the session.
