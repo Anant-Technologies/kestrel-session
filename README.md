@@ -75,7 +75,12 @@ await kestrelClient.afterLogin({ response });     // creates and registers the k
 const res = await kestrelClient.fetch('/api/me'); // renews the cookie when it has expired
 ```
 
-Cookies are marked `Secure` by default, so serve your app over HTTPS.
+Call `afterLogin` after **every** sign-in, including a second user's in the same
+browser. It discards the key saved for the previous session; a sign-in that skips
+it can leave the browser renewing that session.
+
+Serve your app over HTTPS. The cookie and the browser's crypto both require it,
+except on `localhost`.
 
 Using something else? See the examples for [Passport](examples/minimal-passport/README.md) (its own login cookie needs guarding too), [NestJS](examples/minimal-nestjs/README.md), [Fastify](examples/minimal-fastify/README.md), and for [Redis or Postgres](examples/minimal-database/README.md).
 

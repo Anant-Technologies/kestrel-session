@@ -33,6 +33,7 @@ export function verifyProof(token, { expectedJwk, expectedTyp } = {}) {
   } catch {
     throw new Error('malformed_token');
   }
+  if (!header || typeof payload !== 'object' || !payload) throw new Error('malformed_token'); // JSON null parses
   if (header.alg !== 'ES256') throw new Error('bad_alg'); // pinned: no "none", no HS256 confusion
   if (expectedTyp && header.typ !== expectedTyp) throw new Error('bad_typ');
 

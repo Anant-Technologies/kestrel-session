@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { webcrypto } from 'node:crypto';
-import { createKestrel, NAMESPACE } from '../src/index.js';
+import { createKestrel, verifyProof, NAMESPACE } from '../src/index.js';
 import { generateDeviceKey, exportPublicJwk, signProof } from '../public/session-core.js';
 
 const subtle = webcrypto.subtle;
@@ -125,4 +125,11 @@ test('sweep() removes finished sessions and keeps live ones', async (t) => {
   s.advance(31 * 24 * 60 * 60);
   await s.kestrel.sweep();
   assert.equal((await s.kestrel.store.listSessions()).length, 0);
+});
+
+test('a token with a null header or payload is malformed, not a crash', () => {
+  const part = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  for (const [header, payload] of [[null, {}], [{ alg: 'ES256', jwk: {} }, null], [{ alg: 'ES256', jwk: {} }, 1]]) {
+    assert.throws(() => verifyProof(`${part(header)}.${part(payload)}.AA`), /^Error: malformed_token$/);
+  }
 });

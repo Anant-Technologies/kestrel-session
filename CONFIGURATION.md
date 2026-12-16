@@ -37,6 +37,9 @@ cookie expires (5 minutes), because without a key it cannot be renewed.
 
 `monitor` changes only this. Reusing an old cookie still ends the session.
 
+Call `afterLogin` after every sign-in. A sign-in that skips it can leave the
+browser renewing the previous session, which matters on a shared browser.
+
 ## Reusing an old cookie
 
 If an old cookie is presented more than 10 seconds (`rotationGraceSec`) after
@@ -65,7 +68,9 @@ expect `alert` on most renewals.
   database space until the sessions expire. Rate limit your login route.
 - **Someone who has a session id can slow its renewal** by sending requests from
   many addresses at once, because each waits for that session's lock. Keep
-  session ids out of logs and pages that others can read.
+  session ids out of logs and pages that others can read. With `RedisStore` the
+  renewal can also be refused with `busy`, and if that lasts past the cookie's
+  lifetime the user has to log in again.
 
 ## `onRisk`: be told about suspicious activity
 
