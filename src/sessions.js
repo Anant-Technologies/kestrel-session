@@ -375,9 +375,9 @@ export function createKestrel(opts = {}) {
     } catch (e) {
       if (e.message === 'key_mismatch') {
         // Anyone who knows the session id can send a wrong key. Act on it only when
-        // the request also carries one of this session's cookies.
+        // the request also carries one of this session's unexpired cookies.
         const { rec } = await sessionFromCookie(req);
-        const action = rec?.sessionId === session.id ? cfg.keyMismatchAction : 'alert';
+        const action = rec?.sessionId === session.id && rec.exp > cfg.now() ? cfg.keyMismatchAction : 'alert';
         await risk(session, 'refresh_key_mismatch', action, { ip: req.ip });
         return { status: 401, error: 'key_mismatch' };
       }
@@ -414,6 +414,7 @@ export function createKestrel(opts = {}) {
   // ---------- routes ----------
 
   const router = express.Router();
+  router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); }); // replies are per user
   router.use(rateLimit);
   router.use(express.json({ limit: REQUEST_BODY_LIMIT }));
 
