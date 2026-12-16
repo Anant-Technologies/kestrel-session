@@ -113,6 +113,8 @@ export const kestrelClient = {
       sid: response.headers.get(`${NAMESPACE}-Id`),
       challenge: response.headers.get(`${NAMESPACE}-Challenge`),
     });
+    // Before any wait, so leaving the page cannot keep an earlier sign-in's key.
+    if (reg?.sid && (await idbGet('device'))?.sid !== reg.sid) await idbPut('device', null);
     // Give Chrome a moment to complete DBSC registration on its own.
     await new Promise((r) => setTimeout(r, waitForDbscMs));
     const r = await fetch(`${BASE}/challenge`, { credentials: 'same-origin' });

@@ -108,6 +108,20 @@ test('a new sign-in does not keep the previous session\'s device key', async (t)
   assert.equal(refreshCalls, 0, 'the previous session is not renewed');
 });
 
+test('the previous key is dropped before afterLogin waits for DBSC', async (t) => {
+  const stub = globalThis.fetch;
+  t.after(() => { globalThis.fetch = stub; });
+  globalThis.fetch = async () => reply(500, {}); // the check after the wait fails too
+
+  const done = assert.rejects(
+    kestrelClient.afterLogin({ registration: { sid: 's2', challenge: 'c' }, waitForDbscMs: 200 }),
+    /no_session/,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(saved, null, 'gone while still waiting');
+  await done;
+});
+
 // Keep last: use() registers the extension for the rest of this file.
 test('a client extension signs its saved state and stores the reply', async () => {
   const sent = [];
