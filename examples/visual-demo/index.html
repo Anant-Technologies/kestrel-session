@@ -290,7 +290,11 @@
     showBrand().catch(() => {});
 
     await refreshState();
-    setInterval(() => { if (!busy) refreshState(); }, 1000);
+    // Poll only while a live session is on screen. Sign-in and the buttons refresh it themselves.
+    setInterval(() => {
+      if (!busy && !document.hidden && state.signedIn && !state.ended) refreshState();
+    }, 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !busy) refreshState(); });
   </script>
 </body>
 </html>
