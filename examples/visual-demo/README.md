@@ -140,9 +140,11 @@ curl -H 'Authorization: Bearer choose-a-long-secret' http://localhost:3000/admin
 ## Before hosting it
 
 - Serve it over HTTPS.
-- The demo does not set Express `trust proxy`. Behind a proxy or load balancer,
-  every visitor then appears to share one address and one rate limit. Set it in
-  `demo-server.js` to your proxy's address only.
+- Behind a proxy or load balancer, set `PROXY_HOPS` to the number of proxies in
+  front of the demo, for example `PROXY_HOPS=1`. Without it, every visitor
+  appears to share one address and one rate limit. Only a whole number is
+  accepted. Check it as described in
+  [Running behind a proxy](../../CONFIGURATION.md#running-behind-a-proxy).
 - It listens on this machine only. `HOST=0.0.0.0` opens it to other machines.
 
 ## Keeping sessions in a database

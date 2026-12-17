@@ -148,7 +148,7 @@ proxy or load balancer, Express needs to be told about it in your app:
 made-up `X-Forwarded-For: 203.0.113.9`. `req.ip` should show your real address,
 not the made-up one.
 
-The demo does not set `trust proxy`.
+The demo sets it from `PROXY_HOPS` (a whole number) and leaves it unset otherwise.
 
 ## Trying settings in the demo
 
