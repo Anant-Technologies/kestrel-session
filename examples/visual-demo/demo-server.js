@@ -17,9 +17,16 @@ import { createThiefDemo } from './demo-thief.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-// 'trust proxy' is deliberately left unset: without a proxy, it would let clients
+// 'trust proxy' is unset unless PROXY_HOPS is: without a proxy, it would let clients
 // fake their address with X-Forwarded-For and get round the rate limit. Behind a
 // proxy, see "Running behind a proxy" in CONFIGURATION.md.
+// PROXY_HOPS=1 behind one proxy. Only a whole number: "true" would believe any
+// address a visitor sends.
+const proxyHops = process.env.PROXY_HOPS ?? '';
+if (proxyHops !== '') {
+  if (!/^[1-9]\d?$/.test(proxyHops)) throw new Error('PROXY_HOPS must be a whole number from 1 to 99');
+  app.set('trust proxy', Number(proxyHops));
+}
 
 // The thief calls this app over a private loopback listener, so it works the same
 // with HTTPS or behind a hosting service.
