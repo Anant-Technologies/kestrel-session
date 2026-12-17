@@ -13,6 +13,10 @@ To add the library to your own app, start with [minimal-express](../minimal-expr
 
 The demo login accepts any name. It is not real authentication.
 
+A hosted copy runs at <https://kestrel-session-demo.anantt.com>. It is shared, and a restart clears every
+session. Use a made-up name, not a real one. The thief runs on the server, and
+the cookie is never sent to the page.
+
 ## Setup
 
 You need Node 20 or newer. From the project root:
