@@ -21,7 +21,11 @@ You keep your own login. kestrel-session takes over once it succeeds, and runs i
 
 ## Try the demo
 
-The demo walks through what happens when your session cookie is stolen. From a copy of this repository, with Node 20 or newer:
+The demo walks through what happens when your session cookie is stolen.
+
+**Online:** <https://kestrel-session-demo.anantt.com>. It is shared and restarts now and then, which clears every session. Sign in with any made-up name. The thief is simulated on the server.
+
+**On your machine:** from a copy of this repository, with Node 20 or newer:
 
 ```bash
 npm install
