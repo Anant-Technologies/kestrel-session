@@ -91,17 +91,24 @@ app.get(`/admin/${NAMESPACE}`, async (req, res, next) => {
 
 // Optional branding for a hosted copy. Set it on the server, so no company name or
 // logo is kept in the repository.
+// BRAND_LOGO is a file on this machine, or an https:// address such as your own site's logo.
+const logoSetting = process.env.BRAND_LOGO ?? '';
+if (/^http:\/\//i.test(logoSetting)) {
+  console.error('BRAND_LOGO: use an https:// address or a file path');
+  process.exit(1);
+}
+const logoUrl = /^https:\/\//i.test(logoSetting) ? logoSetting : null;
 const brand = {
   name: process.env.BRAND_NAME || null,
   url: /^https?:\/\//.test(process.env.BRAND_URL ?? '') ? process.env.BRAND_URL : null,
-  logo: process.env.BRAND_LOGO ? path.resolve(process.env.BRAND_LOGO) : null,
+  logoFile: logoSetting && !logoUrl ? path.resolve(logoSetting) : null,
 };
-if (brand.logo && !fs.existsSync(brand.logo)) {
-  console.error(`BRAND_LOGO: no file at ${brand.logo}`);
+if (brand.logoFile && !fs.existsSync(brand.logoFile)) {
+  console.error(`BRAND_LOGO: no file at ${brand.logoFile}`);
   process.exit(1);
 }
-app.get('/brand', (req, res) => res.json({ name: brand.name, url: brand.url, logo: brand.logo ? '/brand/logo' : null }));
-if (brand.logo) app.get('/brand/logo', (req, res) => res.sendFile(brand.logo));
+app.get('/brand', (req, res) => res.json({ name: brand.name, url: brand.url, logo: logoUrl ?? (brand.logoFile ? '/brand/logo' : null) }));
+if (brand.logoFile) app.get('/brand/logo', (req, res) => res.sendFile(brand.logoFile));
 
 app.get('/', (req, res) => res.sendFile(path.join(here, 'index.html')));
 

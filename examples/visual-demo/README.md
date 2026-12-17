@@ -126,7 +126,11 @@ settings on the server, so keep the logo file outside the repository:
 BRAND_NAME="Example Ltd" BRAND_LOGO=/path/to/logo.svg BRAND_URL=https://example.com npm start
 ```
 
-All three are optional. Without them the page shows no branding.
+`BRAND_LOGO` is a file on the server or an `https://` address, such as the logo
+on your own site (`BRAND_LOGO=https://example.com/images/logo.png`). With an
+address, visitors' browsers load the image from that site, and it shows only
+while that site is up. All three are optional. Without them the page shows no
+branding.
 
 ## Admin dashboard
 
